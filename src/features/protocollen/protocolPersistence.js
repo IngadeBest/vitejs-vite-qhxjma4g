@@ -1,3 +1,4 @@
+import { validateCourse } from '@/rules/weh/obstacles';
 import { normalizeClass } from '@/rules/weh/classes';
 
 export const protocolKey = (wedstrijdId, klasse) => `protocol_items_${wedstrijdId}_${normalizeClass(klasse)}_stijl`;
@@ -17,6 +18,9 @@ export function readLocalProtocol(storage, wedstrijdId, klasse) {
 
 export async function saveProtocol(client, wedstrijdId, klasse, items, expected) {
   if (!validItems(items)) throw new Error('Ongeldige hindernissenlijst.');
+  // The RPC still stores the original string array. Interpret legacy names without rewriting backups.
+  const check = validateCourse(klasse, 'Stijltrail', items, {draft:true});
+  if (!check.valid) throw new Error(check.errors.join(' '));
   const {data, error} = await client.rpc('save_protocol_items', {
     p_wedstrijd_id: wedstrijdId, p_klasse: normalizeClass(klasse), p_items: items, p_expected: expected,
   });

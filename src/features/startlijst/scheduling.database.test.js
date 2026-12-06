@@ -29,6 +29,11 @@ beforeAll(async () => {
   await db.exec(file('migrations/20260918092712_fix_startlijst_admin_transactions.sql'));
   await db.query('INSERT INTO public.wedstrijden(id,startlijst_config) VALUES($1,$2)', [wedstrijd, JSON.stringify(config)]);
   await db.exec(file('migrations/20261206110000_independent_startlijst_scheduling.sql'));
+  await db.exec(file('migrations/20261206120000_allow_all_classes_for_trail_walks.sql'));
+  await db.exec(file('migrations/20261206120000_allow_all_classes_for_trail_walks.sql'));
+  await db.exec(file('migrations/20261206130000_fixed_walks_and_combined_trails.sql'));
+  await db.exec(file('migrations/20261206130000_fixed_walks_and_combined_trails.sql'));
+  await db.query('INSERT INTO public.wedstrijden(id,startlijst_config) VALUES($1,$2)', ['00000000-0000-0000-0000-000000000003', JSON.stringify({trailStart:'10:00',trailMode:'separate',pauses:[]})]);
   await db.query('INSERT INTO public.admins VALUES($1)', [admin]);
   await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)", [admin]);
   await db.exec('SET ROLE authenticated');
@@ -84,4 +89,44 @@ it('passes the previous transaction/RLS regression script unchanged', async () =
   await db.exec('RESET ROLE; BEGIN');
   try { await db.exec(file('scripts/test-startlijst-rls.sql')); }
   finally { await db.exec('ROLLBACK'); }
+});
+
+it('stores walks for all classes using an empty selection', async () => {
+  await db.exec('SET ROLE authenticated');
+  await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)", [admin]);
+  const block = { id: 'all-classes', type: 'walk', label: 'Traillopen', duration: 15, classes: [], components: ['dressuur', 'trail', 'speed'] };
+  await save([block]);
+  expect((await readConfig()).pauses).toEqual([{ ...block, position: 0 }]);
+});
+
+it('stores fixed walks and class planning modes in global and scoped configs without rewriting other data',async()=>{
+ const entries=(await db.query('SELECT * FROM public.inschrijvingen ORDER BY volgorde')).rows.map(r=>({...r,type:'entry',dbId:r.id}));
+ const block={id:'fixed',type:'walk',label:'Verkennen',duration:20,startMode:'fixed',fixedStart:'12:30',classes:[],components:['trail','speed']};
+ const settings={trailMode:'combined',classTrailModes:{WE3:'separate'},trailStart:'13:00',trailInterval:6,speedInterval:3};
+ const before=await readConfig();
+ const saved=await save([block,...entries],settings);const global=await readConfig();
+ expect(global).toMatchObject({...settings,pauses:[{...block,position:0}],capacities:before.capacities});
+ expect(saved[0]).toEqual(block);expect(global.startlijstScopes[scope]).toMatchObject(settings);
+ const selectedScope='["WE2",""]';
+ await save([block,...entries],{...settings,trailMode:'separate',classTrailModes:{WE2:'combined'}},selectedScope);
+ const stored=await readConfig();expect(stored.trailMode).toBe('combined');expect(stored.classTrailModes).toEqual({WE3:'separate'});
+ expect(stored.startlijstScopes[selectedScope]).toMatchObject({trailMode:'separate',classTrailModes:{WE2:'combined'},pauses:[{...block,position:0}]});
+ // A block move changes its position, never its fixed time; automatic mode retains the saved choice.
+ await save([...entries,{...block,startMode:'automatic'}],settings);
+ expect((await readConfig()).pauses[0]).toMatchObject({startMode:'automatic',fixedStart:'12:30',position:entries.length});
+});
+it('rolls back invalid fixed times and planning modes atomically',async()=>{
+ const before=await readConfig(),count=(await db.query('SELECT count(*)::integer AS n FROM public.inschrijvingen')).rows[0].n;
+ for(const row of [{id:'bad',type:'walk',duration:10,startMode:'fixed',fixedStart:'25:00'},{id:'bad',type:'break',duration:10,startMode:'fixed',fixedStart:'12:00'}])
+  await expect(save([entry('temporary'),row],{trailMode:'combined'})).rejects.toThrow('begintijd');
+ await expect(save([entry('temporary')],{classTrailModes:{WE2:'typo'}})).rejects.toThrow('planningswijze');
+ expect(await readConfig()).toEqual(before);expect((await db.query('SELECT count(*)::integer AS n FROM public.inschrijvingen')).rows[0].n).toBe(count);
+});
+
+it('keeps Saturday and Sunday configurations isolated',async()=>{
+ const saturday=await readConfig();
+ const sunday='00000000-0000-0000-0000-000000000003';
+ expect((await db.query('SELECT startlijst_config FROM public.wedstrijden WHERE id=$1',[sunday])).rows[0].startlijst_config).toEqual({trailStart:'10:00',trailMode:'separate',pauses:[]});
+ await db.query('SELECT public.save_startlijst($1,$2,$3,$4)',[sunday,JSON.stringify([entry('Sunday rider')]),JSON.stringify({trailStart:'14:00',trailMode:'combined'}),scope]);
+ expect(await readConfig()).toEqual(saturday);
 });

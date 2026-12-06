@@ -146,6 +146,14 @@ it('creates, moves, edits, saves and reloads walks and independent intervals', a
   await change(container.querySelector('[aria-label="Stijltrail interval"]'), '6');
   await change(container.querySelector('[aria-label="Speedtrail interval"]'), '3');
   await act(async () => button('Traillopen toevoegen').click());
+  const newBlock = [...container.querySelectorAll('tbody tr[draggable]')].at(-1);
+  expect(newBlock.querySelector('button[aria-expanded]').getAttribute('aria-expanded')).toBe('false');
+  await act(async () => newBlock.querySelector('button[aria-expanded]').click());
+  const componentInputs = newBlock.querySelectorAll('fieldset input[type=checkbox]');
+  expect([...componentInputs].slice(0, 3).every(input => input.checked)).toBe(true);
+  expect([...componentInputs].slice(3).every(input => !input.checked)).toBe(true);
+  // Retain this scenario's trail-only pause while testing the new all-component default.
+  await act(async () => componentInputs[0].click());
   await change(container.querySelector('tbody [aria-label="Traillopen positie"]'), '2');
   let rows = [...container.querySelectorAll('tbody tr[draggable]')];
   expect(rows[1].textContent).toContain('Traillopen');
@@ -176,6 +184,7 @@ it('drags a block, changes its components and preserves numbering', async () => 
   expect(rows[0].textContent).toContain('Ruiter A');
   expect(rows[0].textContent).toContain('10:00');
   expect(rows[1].textContent).toContain('10:07–10:17');
+  await act(async () => rows[1].querySelector('button[aria-expanded]').click());
   const dressage = rows[1].querySelector('fieldset input[type=checkbox]');
   await act(async () => dressage.click());
   expect([...container.querySelectorAll('tbody tr[draggable]')][2].textContent).toContain('09:17');
@@ -195,4 +204,44 @@ it('prints distinguishable blocks, all three times and continuous participant nu
   expect(html).toContain('Traillopen: Verkennen (WE0, WE4)');
   expect(html).toContain('10:07–10:17');
   expect(html).toContain('<td>2</td><td>WE4</td>');
+});
+
+it('saves fixed walks, combined mode and class exceptions, reloads without local storage, and retains times when filtering',async()=>{
+ db.entries=db.entries.map(r=>({...r,klasse:'WE2'}));
+ db.config={dressuurStart:'09:00',trailStart:'13:00',speedStart:'15:00',dressuurInterval:7,trailInterval:6,speedInterval:3};
+ db.rpc.mockImplementation(async(_name,{p_rows,p_config,p_scope})=>{
+  const saved={...p_config,rowOrder:p_rows.map(r=>({id:r.id,type:r.type})),pauses:p_rows.flatMap((r,position)=>r.type==='entry'?[]:[{...r,position}])};
+  db.config={...saved,startlijstScopes:{[p_scope]:saved}};return {data:p_rows};
+ });
+ await mount();await act(async()=>button('Traillopen toevoegen').click());
+ await change(container.querySelector('tbody [aria-label="Traillopen begintijdmodus"]'),'fixed');
+ await change(container.querySelector('tbody [aria-label="Traillopen vaste begintijd"]'),'12:30');
+ const walkRow=[...container.querySelectorAll('tbody tr[draggable]')].at(-1);
+ await change([...walkRow.querySelectorAll('input[type="number"]')].find(el=>!el.getAttribute('aria-label')),'20');
+ expect(walkRow.textContent).toContain('12:50');
+ await act(async()=>button('Toon geavanceerde timing').click());
+ await change(container.querySelector('[aria-label="Algemene trailplanning"]'),'combined');
+ expect(container.querySelector('[aria-label="Speedtrail starttijd"]').disabled).toBe(true);
+ expect(container.querySelector('[aria-label="WE2 Speedtrail starttijd"]').disabled).toBe(true);
+ let list=container.querySelectorAll('tbody tr[draggable]');
+ expect(list[0].textContent).toContain('13:00');expect(list[0].textContent).toContain('13:06');expect(list[1].textContent).toContain('13:09');expect(list[1].textContent).toContain('13:15');
+ await act(async()=>button('Opslaan').click());
+ expect(container.textContent).toContain('deelnemers en instellingen opgeslagen');
+ expect(db.config).toMatchObject({trailMode:'combined',speedStart:'15:00',pauses:[expect.objectContaining({startMode:'fixed',fixedStart:'12:30',duration:20})]});
+ localStorage.clear();await act(async()=>root.unmount());await mount();
+ expect(container.querySelector('tbody [aria-label="Traillopen vaste begintijd"]').value).toBe('12:30');
+ const search=[...container.querySelectorAll('input')].find(el=>el.placeholder?.includes('ruiter/paard'));await change(search,'Ruiter B');
+ const rider=[...container.querySelectorAll('tbody tr[draggable]')].find(r=>r.textContent.includes('Ruiter B'));expect(rider.textContent).toContain('13:09');expect(rider.textContent).toContain('13:15');
+ await change(search,'');await act(async()=>button('Toon geavanceerde timing').click());
+ await change(container.querySelector('[aria-label="WE2 trailplanning"]'),'separate');expect(container.querySelector('[aria-label="Speedtrail starttijd"]').value).toBe('15:00');
+ await act(async()=>button('Opslaan').click());expect(db.config.classTrailModes).toEqual({WE2:'separate'});
+ await change(container.querySelector('[aria-label="Algemene trailplanning"]'),'separate');await change(container.querySelector('[aria-label="Algemene trailplanning"]'),'combined');
+ expect(container.querySelector('[aria-label="WE2 trailplanning"]').value).toBe('separate');
+ await act(async()=>button('Herstel lokale planning').click());expect(container.textContent).toContain('Lokale planning hersteld');
+});
+it('prints the fixed window once as a block and individual times for consecutive trails',async()=>{
+ db.entries=db.entries.map(r=>({...r,klasse:'WE2'}));db.config={trailStart:'13:00',trailInterval:6,speedInterval:3,trailMode:'combined',pauses:[{id:'w',type:'walk',duration:20,startMode:'fixed',fixedStart:'12:30',components:['trail','speed'],position:0}]};
+ const write=vi.fn();vi.spyOn(window,'open').mockReturnValue({document:{write,close:vi.fn()}});
+ await mount();await act(async()=>[...container.querySelectorAll('button')].find(el=>/Volledig overzicht/i.test(el.textContent)).click());
+ const html=write.mock.calls[0][0];expect(html.match(/Traillopen:/g)).toHaveLength(1);expect(html).toContain('12:30–12:50');expect(html).toContain('13:09');expect(html).toContain('13:15');
 });

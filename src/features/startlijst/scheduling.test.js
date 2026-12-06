@@ -66,11 +66,11 @@ describe('independent scheduling', () => {
     expect(result.warnings.some(w => w.includes('begint vóór'))).toBe(true);
     expect(calculateSchedule([entry('a')], config).warnings).toEqual([]);
   });
-  it('rejects invalid intervals, durations, empty component and class selections', () => {
+  it('rejects invalid intervals, durations and empty components, but allows all classes', () => {
     expect(() => validateSchedule([], { ...config, speedInterval: 0 })).toThrow('Speedtrail');
     expect(() => validateSchedule([walk('x', { duration: -1 })], config)).toThrow('duur');
     expect(() => validateSchedule([walk('x', { components: [] })], config)).toThrow('wedstrijdonderdeel');
-    expect(() => validateSchedule([walk('x', { classes: [] })], config)).toThrow('klasse');
+    expect(() => validateSchedule([walk('x', { classes: [] })], config)).not.toThrow();
   });
 });
 
@@ -94,4 +94,78 @@ it('does not reserve Speedtrail for a walk aimed only at WE0', () => {
   const result = times([entry('a', 'WE0'), walk('x', { classes: ['WE0'], components: ['trail', 'speed'] }), entry('b')]);
   expect(result.x.speed).toBe('');
   expect(result.b.speed).toBe('11:00');
+});
+
+describe('fixed walk reservations and consecutive trail pairs',()=>{
+ const fixed=(id,start='12:30',duration=20,extra={})=>walk(id,{startMode:'fixed',fixedStart:start,duration,...extra});
+ const paired={...config,trailStart:'13:00',trailMode:'combined'};
+ it('keeps 12:30–12:50 fixed and starts participants at 13:00 without a gap block',()=>{
+  const rows=[fixed('w'),entry('a'),entry('b')];
+  const r=calculateSchedule(rows,{...config,trailStart:'13:00'});
+  expect(r.times.w).toMatchObject({trail:'12:30',trailEnd:'12:50'});expect(r.times.a.trail).toBe('13:00');expect(r.warnings).toEqual([]);
+  expect(calculateSchedule(rows,{...config,trailStart:'14:00'}).times.w).toEqual(r.times.w);
+  expect(calculateSchedule([entry('a'),entry('b'),fixed('w')],{...config,trailStart:'13:00'}).times).toEqual(r.times);
+ });
+ it('moves an overlapping slot once, including a fixed walk positioned after it',()=>{
+  const rows=[entry('a'),fixed('w','13:03',20),entry('b')];
+  const r=calculateSchedule(rows,{...config,trailStart:'13:00'});
+  expect(r.times.a.trail).toBe('13:23');expect(r.times.b.trail).toBe('13:29');expect(r.times.w.trail).toBe('13:03');
+  expect(r.times.a.dressuur).toBe('09:00');expect(r.warnings.join(' ')).toContain('verschoven');
+  expect(calculateSchedule(rows.filter(r=>r.id!=='w'),{...config,trailStart:'13:00'}).times.a.trail).toBe('13:00');
+ });
+ it('handles multiple independent windows, edits and conflicting fixed blocks',()=>{
+  const rows=[fixed('w','12:30',20),entry('a'),fixed('x','13:05',10),entry('b')];
+  expect(calculateSchedule(rows,{...config,trailStart:'13:00'}).times.a.trail).toBe('13:15');
+  rows[0]={...rows[0],duration:45};
+  const r=calculateSchedule(rows,{...config,trailStart:'13:00'});
+  expect(r.times.w.trailEnd).toBe('13:15');expect(r.times.a.trail).toBe('13:15');expect(r.warnings.join(' ')).toContain('Conflict tussen vaste');
+ });
+ it('produces the requested five 6+3 minute pairs while dressage stays independent',()=>{
+  const r=calculateSchedule([1,2,3,4,5].map(n=>entry(String(n))),paired);
+  expect(Object.values(r.times).map(t=>[t.trail,t.speed])).toEqual([['13:00','13:06'],['13:09','13:15'],['13:18','13:24'],['13:27','13:33'],['13:36','13:42']]);
+  expect(r.times['5'].dressuur).toBe('09:28');expect(r.warnings).toEqual([]);
+ });
+ it('does not reserve a speed interval for WE0/WE1 or excluded components',()=>{
+  const r=calculateSchedule([entry('a','WE0'),entry('b','WE1'),entry('c'),entry('d','WE3')],{...paired,classComponents:{WE3:['dressuur','trail']}});
+  expect(r.times.a).toMatchObject({trail:'13:00',speed:''});expect(r.times.b).toMatchObject({trail:'13:06',speed:''});
+  expect(r.times.c).toMatchObject({trail:'13:12',speed:'13:18'});expect(r.times.d).toMatchObject({trail:'13:21',speed:''});
+ });
+ it('retains per-class overrides and correctly crosses between planning modes',()=>{
+  const rows=[entry('a'),entry('b','WE3'),entry('c','WE4'),entry('d','WE4')];
+  const r=calculateSchedule(rows,{...paired,classTrailModes:{WE3:'separate'},klasseStartTimes:{WE3:{trail:'14:00',speed:'14:30'},WE4:{trail:'15:00',speed:'16:00'}}});
+  expect(r.times.a).toMatchObject({trail:'13:00',speed:'13:06'});expect(r.times.b).toMatchObject({trail:'14:00',speed:'14:30'});
+  expect(r.times.c).toMatchObject({trail:'15:00',speed:'15:06'});expect(r.times.d).toMatchObject({trail:'15:09',speed:'15:15'});
+  expect(r.warnings.join(' ')).toContain('handmatige Speedtrailstart');
+  expect(calculateSchedule([entry('a')],{...paired,klasseStartTimes:{WE2:{trail:'10:00'}}}).times.a.trail).toBe('10:00');
+ });
+ it('reserves a shared pause once and keeps selected block times aligned',()=>{
+  for(const block of [{id:'p',type:'break',duration:10},walk('p',{components:['trail','speed']})]){
+   const r=calculateSchedule([entry('a'),block,entry('b')],paired);
+   expect(r.times.p).toMatchObject({trail:'13:09',trailEnd:'13:19',speed:'13:09',speedEnd:'13:19'});
+   expect(r.times.b).toMatchObject({trail:'13:19',speed:'13:25'});
+  }
+  const r=calculateSchedule([walk('p',{components:['trail']}),walk('q',{components:['speed'],duration:5}),entry('a')],{...paired,klasseStartTimes:{WE2:{trail:'13:00'}}});
+  expect(r.times.a).toMatchObject({trail:'13:15',speed:'13:21'});expect(r.times.p.speed).toBe('');
+ });
+ it('respects fixed windows in either phase without inserting a gap inside a pair',()=>{
+  const before=calculateSchedule([fixed('w'),entry('a')],paired);expect(before.times.a.trail).toBe('13:00');
+  const r=calculateSchedule([entry('a'),fixed('w','13:08',12,{components:['speed']}),entry('b')],paired);
+  expect(r.times.a).toMatchObject({trail:'13:14',speed:'13:20'});expect(r.times.b).toMatchObject({trail:'13:23',speed:'13:29'});
+  expect(r.times.w).toMatchObject({trail:'',speed:'13:08',speedEnd:'13:20'});
+  expect(r.warnings.some(w=>w.startsWith('Overlap'))).toBe(false);
+ });
+ it('does not double count a fixed reservation followed by an automatic pause and class anchor',()=>{
+  const r=calculateSchedule([fixed('w','13:00',20,{components:['trail','speed']}),walk('p',{components:['trail','speed']}),entry('a')],{...paired,klasseStartTimes:{WE2:{trail:'13:00'}}});
+  expect(r.times.p).toMatchObject({trail:'13:20',trailEnd:'13:30'});expect(r.times.a).toMatchObject({trail:'13:30',speed:'13:36'});
+ });
+ it('still warns about real rider conflicts but accepts exactly adjacent components',()=>{
+  const r=calculateSchedule([entry('a')],{...paired,dressuurStart:'13:01'});
+  expect(r.warnings.join(' ')).toContain('Overlap voor');expect(calculateSchedule([entry('a')],paired).warnings).toEqual([]);
+ });
+ it('validates new fields and keeps normalized defaults backwards compatible',()=>{
+  expect(normalizeSchedule({})).toMatchObject({trailMode:'separate',classTrailModes:{}});
+  expect(()=>validateSchedule([fixed('w','25:00')],config)).toThrow('begintijd');
+  expect(()=>validateSchedule([],{...config,classTrailModes:{WE2:'other'}})).toThrow('planningswijze');
+  expect(()=>validateSchedule([fixed('w')],paired)).not.toThrow();
+ });
 });

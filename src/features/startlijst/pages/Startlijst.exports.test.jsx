@@ -61,3 +61,21 @@ it('renders independent times and labeled blocks in image export', async () => {
   expect(labels).toContain('10:06–10:16');
   expect(labels).toContain('11:08');
 });
+
+it('uses fixed windows and consecutive pair times consistently in CSV, Excel, PDF and image exports after filtering',async()=>{
+ const planned=[{id:'w',type:'walk',label:'Vooraf verkennen',duration:20,startMode:'fixed',fixedStart:'12:30',classes:['WE2'],components:['trail','speed']},
+  {...rows[0]}, {...rows[3],klasse:'WE2'}];
+ const full=calculateSchedule(planned,{dressuurStart:'09:00',trailStart:'13:00',dressuurInterval:7,trailInterval:6,speedInterval:3,trailMode:'combined'}).times;
+ const filtered=[planned[0],planned[2]];
+ expect(exportRows(filtered,full)[1]).toMatchObject({Stijltrail:'13:09',Speedtrail:'13:15',Startnummer:'008'});
+ const csv=exportCSV(filtered,full);expect(csv).toContain('12:30–12:50');expect(csv.match(/Traillopen:/g)).toHaveLength(1);expect(csv).toContain('13:15');
+ let blob;vi.spyOn(URL,'createObjectURL').mockImplementation(value=>{blob=value;return 'blob:fixed';});vi.spyOn(URL,'revokeObjectURL').mockImplementation(()=>{});vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{});
+ await exportToExcel(filtered,{},full);const workbook=XLSX.read(await blob.arrayBuffer());const records=XLSX.utils.sheet_to_json(workbook.Sheets.Startlijst);
+ expect(records.filter(r=>r.Ruiter?.startsWith('Traillopen:'))).toHaveLength(1);expect(records.find(r=>r.Ruiter==='Ruiter B')).toMatchObject({Stijltrail:'13:09',Speedtrail:'13:15'});
+ const pdf=await generateSimplePDF('Vaste planning',filtered,full);const text=new TextDecoder('latin1').decode(await pdf.arrayBuffer());
+ expect(text).toContain('12:30');expect(text).toContain('12:50');expect(text).toContain('13:09');expect(text).toContain('13:15');
+ const ctx={scale:vi.fn(),fillRect:vi.fn(),fillText:vi.fn(),beginPath:vi.fn(),moveTo:vi.fn(),lineTo:vi.fn(),stroke:vi.fn(),createLinearGradient:()=>({addColorStop:vi.fn()})};
+ vi.spyOn(HTMLCanvasElement.prototype,'getContext').mockReturnValue(ctx);vi.spyOn(HTMLCanvasElement.prototype,'toBlob').mockImplementation(cb=>cb(new Blob(['image'])));
+ await exportToImage(filtered,{},full);const labels=ctx.fillText.mock.calls.map(args=>args[0]);
+ expect(labels).toContain('12:30–12:50');expect(labels).toContain('13:09');expect(labels).toContain('13:15');expect(labels.filter(t=>String(t).startsWith('Traillopen:'))).toHaveLength(1);
+});

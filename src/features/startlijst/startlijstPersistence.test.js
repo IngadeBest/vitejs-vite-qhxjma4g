@@ -50,3 +50,19 @@ it('does not report success when an old RPC silently discards new interval field
   const client = { rpc: async () => ({ data: [] }), from: () => query };
   await expect(saveStartlijst(client, 'w', [], { dressuurInterval: 7, trailInterval: 6, speedInterval: 3 }, '["",""]')).rejects.toThrow('startlijstmigratie');
 });
+
+it('verifies fixed block settings from the requested rows even if an old RPC drops them from its reply',async()=>{
+ const requested={id:'w',type:'walk',label:'Traillopen',duration:20,startMode:'fixed',fixedStart:'12:30',components:['trail'],classes:[]};
+ const {startMode,fixedStart,...stripped}=requested;
+ const config={dressuurInterval:7,trailMode:'combined',classTrailModes:{WE3:'separate'}};
+ const query={select:()=>query,eq:()=>query,maybeSingle:async()=>({data:{startlijst_config:{...config,pauses:[stripped]}}})};
+ const client={rpc:async()=>({data:[stripped]}),from:()=>query};
+ await expect(saveStartlijst(client,'w',[requested],config,'["",""]')).rejects.toThrow('startlijstmigratie');
+});
+it('uses scope-specific modes without changing the general mode or another day',()=>{
+ const saturday={trailMode:'combined',classTrailModes:{WE3:'separate'},startlijstScopes:{WE2:{trailMode:'separate',classTrailModes:{WE2:'combined'}}}};
+ const sunday={trailMode:'separate'};
+ expect(configForScope(saturday,'WE2')).toMatchObject({trailMode:'separate',classTrailModes:{WE2:'combined'}});
+ expect(configForScope(saturday,'')).toMatchObject({trailMode:'combined',classTrailModes:{WE3:'separate'}});
+ expect(configForScope(sunday,'')).toEqual(sunday);
+});

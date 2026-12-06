@@ -46,13 +46,15 @@ export async function saveStartlijst(client, wedstrijdId, rows, config, scope) {
         ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item;
     });
     const settingsMatch = Object.keys(config).every(key => stable(stored[key]) === stable(config[key]));
-    const blocksMatch = data.filter(row => row.type !== 'entry').every(row => {
+    const requestedBlocks = rows.filter(row => row.type !== 'entry');
+    const blocksMatch = Array.isArray(stored.pauses) && stored.pauses.length === requestedBlocks.length && requestedBlocks.every(row => {
       const block = Array.isArray(stored.pauses) && stored.pauses.find(pause => pause.id === row.id);
-      return block && ['type', 'label', 'duration', 'components', 'classes'].every(key =>
+      return block && block.position === rows.indexOf(row) && ['type', 'label', 'duration', 'components', 'classes', 'startMode', 'fixedStart'].every(key =>
         row[key] === undefined || (key === 'duration' ? Number(block[key]) === Number(row[key])
           : stable(block[key] ?? (key === 'type' ? 'break' : undefined)) === stable(row[key])));
     });
-    if (!settingsMatch || !blocksMatch) {
+    const orderMatches = stable(stored.rowOrder) === stable(data.map(row => ({id: String(row.id), type: row.type})));
+    if (!settingsMatch || !blocksMatch || !orderMatches) {
       throw new Error('De nieuwe planning is niet volledig opgeslagen. Controleer of de startlijstmigratie is uitgevoerd en laad de lijst opnieuw.');
     }
   }

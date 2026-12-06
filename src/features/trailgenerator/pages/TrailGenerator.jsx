@@ -1,5 +1,6 @@
 import React, { useState, useRef, useCallback } from "react";
-import obstakelsData from "@/data/obstakels.json";
+import { CLASSES } from "@/rules/weh/classes";
+import { obstacleOptions, obstacleLabel, resolveObstacle, validateCourse } from "@/rules/weh/obstacles";
 import jsPDF from "jspdf";
 
 // ── Constanten ────────────────────────────────────────────────────────────────
@@ -7,11 +8,7 @@ import jsPDF from "jspdf";
 const ARENA_W = 760;
 const ARENA_H = 500;
 
-const TRAIL_LEVELS = [
-  { code: "we0",  label: "WE0",      key: "WE0"  },
-  { code: "we1",  label: "WE1",      key: "WE1"  },
-  { code: "we2p", label: "WE2/WE2+", key: "WE2+" },
-];
+const TRAIL_LEVELS = CLASSES.map(c => ({code:c.code,label:c.naam}));
 
 // ── Geometrie helpers ─────────────────────────────────────────────────────────
 
@@ -247,6 +244,10 @@ const SHAPES = {
     },
   },
 
+  cupgang: {
+    w:130,h:60,entry:{x:-65,y:0},exit:{x:-65,y:0},
+    render(col) { return <>{[-45,0,45].flatMap(x => [-22,22].map(y => <circle key={`${x}-${y}`} cx={x} cy={y} r={5} fill={col}/>))}<text x={45} y={5} textAnchor="middle" fontSize={10} fill={col}>B</text></>; },
+  },
   generic: {
     w: 70, h: 50,
     entry: { x: -35, y: 0 },
@@ -259,32 +260,25 @@ const SHAPES = {
 
 // ── Shape-type matcher ────────────────────────────────────────────────────────
 
-function shapeType(name) {
-  const n = name.toLowerCase();
-  if (n.includes("parallelslalom"))                            return "parallelslalom";
-  if (n.includes("slalom"))                                    return "slalom";
-  if (n.includes("brug"))                                      return "brug";
-  if (n.includes("poort"))                                     return "poort";
-  if (n.includes("acht om"))                                   return "acht";
-  if (/\bvaten\b/.test(n) && !n.includes("acht"))             return "vaten3";
-  if (n.includes("round pen"))                                 return "roundpen";
-  if (n.includes("l-gang"))                                    return "lgang";
-  if (n.includes("gang"))                                      return "gang";
-  if (n.includes("sprong") || n.includes("afsprong"))         return "sprong";
-  if (n.includes("water"))                                     return "water";
-  if (n.includes("zijwaarts"))                                 return "zijwaarts";
-  if (n.includes("garrocha") || n.includes("ringsteken"))     return "garrocha";
-  return "generic";
+export function shapeType(name) {
+  const r = resolveObstacle(name, 'we4'); // identity lookup only; no class validation or conversion of stored choices
+  if (r?.obstacleId === 'bell_corridor') return r.variant === 'l_shape' ? 'lgang' : 'gang';
+  if (r?.obstacleId === 'cup_corridor') return 'cupgang';
+  return ({parallel_slalom:'parallelslalom',slalom:'slalom',bridge:'brug',gate:'poort',two_barrels:'acht',three_barrels:'vaten3',pen:'roundpen',jump:'sprong',bank:'sprong',water:'water',sideways_pole:'zijwaarts',garrocha_pickup:'garrocha',garrocha_return:'garrocha',ring:'garrocha',garrocha_combined:'garrocha'})[r?.obstacleId] || 'generic';
 }
 
-function getShape(name) { return SHAPES[shapeType(name)] ?? SHAPES.generic; }
+function getShape(name) {
+ const shape=SHAPES[shapeType(name)] ?? SHAPES.generic;
+ const resolved=resolveObstacle(name,'we4');
+ return resolved?.obstacleId==='cup_corridor' && resolved.variant==='transfer_forward' ? {...shape,exit:{x:65,y:0}} : shape;
+}
 
 const TYPE_COLORS = {
   slalom: "#2563eb", parallelslalom: "#7c3aed", brug: "#92400e",
   poort: "#059669", acht: "#dc2626", vaten3: "#d97706",
   roundpen: "#0891b2", gang: "#475569", lgang: "#475569",
   sprong: "#9333ea", water: "#0284c7", zijwaarts: "#b45309",
-  garrocha: "#be185d", generic: "#64748b",
+  garrocha: "#be185d", cupgang: "#0f766e", generic: "#64748b",
 };
 function obsColor(name) { return TYPE_COLORS[shapeType(name)] ?? "#64748b"; }
 
@@ -341,7 +335,7 @@ function ArrowHead({ x1, y1, x2, y2, col }) {
 
 export default function TrailGenerator() {
   const [level, setLevel]     = useState("we0");
-  const [byLevel, setByLevel] = useState({ we0: [], we1: [], we2p: [] });
+  const [byLevel, setByLevel] = useState(() => Object.fromEntries(CLASSES.map(c => [c.code, []])));
   const [selected, setSelected] = useState(null);
   const [meta, setMeta] = useState({
     wedstrijd: "", locatie: "",
@@ -361,7 +355,9 @@ export default function TrailGenerator() {
     [level]
   );
 
-  const obstacles = obstakelsData[TRAIL_LEVELS.find((l) => l.code === level)?.key] ?? [];
+  const obstacles = obstacleOptions(level);
+  const courseCheck = validateCourse(level, 'Stijltrail', placed.map(o=>o.name), {draft:true});
+  const finalCheck = validateCourse(level, 'Stijltrail', placed.map(o=>o.name));
 
   // ── SVG-coördinaat uit pointer/drag-event ──────────────────────────────────
 
@@ -452,6 +448,8 @@ export default function TrailGenerator() {
 
   const exportPng = useCallback(async () => {
     if (!svgRef.current || !placed.length) return;
+    const check = validateCourse(level, 'Stijltrail', placed.map(o=>o.name));
+    if (!check.valid) { alert(check.errors.join('\n')); return; }
     const url = await svgToDataUrl(svgRef.current);
     const a = document.createElement("a");
     a.href = url; a.download = `parcours_${level}.png`; a.click();
@@ -461,6 +459,8 @@ export default function TrailGenerator() {
 
   const exportPdf = useCallback(async () => {
     if (!svgRef.current || !placed.length) return;
+    const check = validateCourse(level, 'Stijltrail', placed.map(o=>o.name));
+    if (!check.valid) { alert(check.errors.join('\n')); return; }
     const png = await svgToDataUrl(svgRef.current);
     const levelLabel = TRAIL_LEVELS.find((l) => l.code === level)?.label ?? level;
 
@@ -491,7 +491,7 @@ export default function TrailGenerator() {
     doc.setFont("helvetica", "normal"); doc.setFontSize(10);
     let y = imgY + 18;
     placed.forEach((obs, idx) => {
-      const txt = `${idx + 1}.  ${obs.name}`;
+      const txt = `${idx + 1}.  ${obstacleLabel(obs.name,level)}`;
       const wrapped = doc.splitTextToSize(txt, lw);
       if (y + wrapped.length * 13 > pH - mg) { doc.addPage(); y = mg + 13; }
       doc.text(wrapped, lx, y);
@@ -514,7 +514,7 @@ export default function TrailGenerator() {
       <h2 style={{ color: "#102754", marginBottom: 2 }}>Trailparcours Generator</h2>
       <p style={{ color: "#64748b", fontSize: 13, marginBottom: 14 }}>
         Sleep obstakels naar de arena. Elk obstakel heeft een ingang (groen ●) en uitgang (oranje ●) —
-        de routelijn volgt die volgorde. Draai obstakels met de rotatieknoppen.
+        de routelijn volgt die volgorde. Draai obstakels met de rotatieknoppen. De symbolen zijn schematisch; controleer afmetingen en rijrichting met de jury.
       </p>
 
       {/* Meta */}
@@ -552,6 +552,7 @@ export default function TrailGenerator() {
         >Wis {levelObj?.label}</button>
       </div>
 
+      <div aria-label="Parcourscontrole">{courseCheck.issues.filter(issue=>issue.index==null).map((issue,i)=><p key={i} role="status" style={{fontSize:12,color:issue.severity==='error'?'#b91c1c':'#92400e'}}>{issue.message}</p>)}</div>
       {/* Hoofd-layout */}
       <div style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
 
@@ -592,7 +593,9 @@ export default function TrailGenerator() {
                     width: 15, height: 15, display: "inline-flex", alignItems: "center",
                     justifyContent: "center", fontWeight: 700, fontSize: 9, flexShrink: 0,
                   }}>{idx + 1}</span>
-                  <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{obs.name}</span>
+                  <span style={{ flex: 1 }}>{obstacleLabel(obs.name,level)}
+                    {courseCheck.issues.filter(issue=>issue.index===idx).map((issue,i)=><span key={i} role="status" style={{display:'block',color:issue.severity==='error'?'#b91c1c':'#92400e'}}>{issue.message}</span>)}
+                  </span>
                   <button onClick={(e) => { e.stopPropagation(); removeObs(obs.id); }}
                     style={{ border: "none", background: "none", color: "#dc2626", cursor: "pointer", fontSize: 13, padding: 0, flexShrink: 0 }}
                     title="Verwijder">×</button>
@@ -752,11 +755,11 @@ export default function TrailGenerator() {
 
       {/* Export-knoppen */}
       <div style={{ display: "flex", gap: 10, marginTop: 14, flexWrap: "wrap", alignItems: "center" }}>
-        <button onClick={exportPng} disabled={!placed.length}
+        <button onClick={exportPng} disabled={!placed.length || !finalCheck.valid}
           style={{ padding: "8px 20px", background: "#2b6cb0", color: "#fff", border: "none", borderRadius: 8, cursor: placed.length ? "pointer" : "not-allowed", opacity: placed.length ? 1 : 0.45, fontWeight: 700, fontSize: 13 }}>
           Download afbeelding (PNG)
         </button>
-        <button onClick={exportPdf} disabled={!placed.length}
+        <button onClick={exportPdf} disabled={!placed.length || !finalCheck.valid}
           style={{ padding: "8px 20px", background: "#102754", color: "#fff", border: "none", borderRadius: 8, cursor: placed.length ? "pointer" : "not-allowed", opacity: placed.length ? 1 : 0.45, fontWeight: 700, fontSize: 13 }}>
           Exporteer PDF
         </button>

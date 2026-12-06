@@ -1,3 +1,4 @@
+import { OBSTACLE_CATALOG, OBSTACLE_SPEED_EVENTS, resolveObstacle } from './obstacles.js';
 import { requireClass } from './classes.js';
 import { RulesReviewRequired } from './metadata.js';
 import { speedTime } from './scoring.js';
@@ -73,4 +74,12 @@ export function calculateSpeed(klasse, riddenTime, events = []) {
  if (c.code === 'junior' && failedObstacles.size > 2) status = 'disqualified';
  const finalTime = speedTime(riddenTime, penaltySeconds, bonusSeconds);
  return { riddenTime, penaltySeconds, bonusSeconds, finalTime: status === 'completed' ? finalTime : null, status, events };
+}
+
+export function obstacleSpeedRules(value, klasse) {
+ const resolved=resolveObstacle(value,klasse);
+ const obstacle=OBSTACLE_CATALOG.find(o=>o.id===resolved?.obstacleId);
+ if(!obstacle)throw new Error('Onbekende hindernis.');
+ const ids=new Set((obstacle.members || [obstacle.id]).flatMap(id=>OBSTACLE_SPEED_EVENTS[id] || []));
+ return speedEventRules(klasse).filter(event=>ids.has(event.id));
 }

@@ -1,3 +1,4 @@
+import { readPlanningBackup, writePlanningBackup } from '../planningBackup';
 import { backupEntries } from '../backupEntries';
 import { CLASSES, getClass, normalizeClass } from "@/rules/weh/classes";
 import React, {
@@ -11,7 +12,7 @@ import { Link } from "react-router-dom";
 import { useWedstrijden } from "@/features/inschrijven/pages/hooks/useWedstrijden";
 import { supabase } from "@/lib/supabaseClient";
 import { saveStartlijst, sortStartlijst, configForScope, startlijstScope, matchesStartlijstClass, formatStartnummer } from "../startlijstPersistence";
-import { COMPONENTS, isPlanningBlock, blockTitle, blockClasses, blockDescription, blockMatchesClass, normalizeSchedule, calculateSchedule, validateSchedule, entryComponents } from '../scheduling';
+import { COMPONENTS, isPlanningBlock, blockTitle, blockClasses, blockDescription, blockMatchesClass, normalizeSchedule, calculateSchedule, validateSchedule, entryComponents, trailModeFor } from '../scheduling';
 import PlanningBlockEditor from '../PlanningBlockEditor';
 import Container from "@/ui/Container";
 import { useWedstrijdContext } from "@/features/wedstrijden/context/WedstrijdContext";
@@ -46,6 +47,7 @@ const addBreak = (setRows) => {
       id: `break_${Date.now()}`,
       type: "break",
       components: COMPONENTS.map(c => c.key),
+      classes: [],
       label: "Pauze",
       duration: 15,
     },
@@ -67,7 +69,7 @@ const getRowsSignature = (rows) =>
       paard: row.paard || "",
       label: row.label || "",
       duration: row.duration || 0,
-      components: row.components, classes: row.classes,
+      components: row.components, classes: row.classes, startMode: row.startMode, fixedStart: row.fixedStart,
     }))
   );
 
@@ -821,7 +823,8 @@ export default function Startlijst() {
       ...prev,
       {
         id: `break_${crypto.randomUUID()}`,
-        components: [...enabledComponents],
+        components: COMPONENTS.map(c => c.key),
+        classes: [],
         type: "break",
         label: pauseLabel || "Pauze",
         duration: Number(pauseMin) || 10,
@@ -832,9 +835,9 @@ export default function Startlijst() {
   };
 
   const addWalk = () => { setScheduleVersion(2); setRows(prev => [...prev, { id: `walk_${crypto.randomUUID()}`, type: 'walk',
-    label: 'Traillopen', duration: 15, classes: klasse ? [klasse] : [...classOrder], components: enabledComponents.filter(c => ['trail', 'speed'].includes(c)) }]); };
+    label: 'Traillopen', duration: 15, classes: [], components: COMPONENTS.map(c => c.key) }]); };
   const blockEditor = row => <PlanningBlockEditor row={row} classes={[...new Set([...classOrder, ...KLASSE_OPTIONS, ...(row.classes || [])])]}
-    position={rows.indexOf(row)} total={rows.length}
+    position={rows.indexOf(row)} total={rows.length} times={calculatedTimesForView[row.id]}
     onChange={patch => setRows(prev => prev.map(r => r.id === row.id ? { ...r, ...patch } : r))}
     onMove={position => setRows(prev => { const next = [...prev]; const index = next.findIndex(r => r.id === row.id);
       const [moved] = next.splice(index, 1); next.splice(position, 0, moved); return next; })} />;
@@ -848,6 +851,8 @@ export default function Startlijst() {
   const [speedStarttijd, setSpeedStarttijd] = useState('');
   const [enabledComponents, setEnabledComponents] = useState(['dressuur', 'trail', 'speed']);
   const [classComponents, setClassComponents] = useState({});
+  const [trailMode, setTrailMode] = useState('separate');
+  const [classTrailModes, setClassTrailModes] = useState({});
   const [scheduleVersion, setScheduleVersion] = useState(null);
   const [loadedScope, setLoadedScope] = useState(startlijstScope('', ''));
   const [savedConfigSignature, setSavedConfigSignature] = useState('');
@@ -1177,10 +1182,11 @@ Plak je data hieronder:`);
     
     // Create timestamped backup BEFORE any database operations
     const timestamp = new Date().toISOString();
-    const backupKey = `backup_${timestamp.slice(0, 16).replace(/[:-]/g, '')}`;
+    const backupKey = `backup_${timestamp.replace(/[^0-9]/g, '')}_${crypto.randomUUID()}`;
     let backupCreated = false;
     try {
       localStorage.setItem(backupKey, JSON.stringify(rows));
+      writePlanningBackup(localStorage, wedstrijd, loadedScope, rows, timingConfig, backupKey);
       localStorage.setItem("last_backup", JSON.stringify({ key: backupKey, timestamp, wedstrijd }));
       backupCreated = true;
     } catch (storageError) {
@@ -1196,7 +1202,7 @@ Plak je data hieronder:`);
         trailStart: trailStarttijd,
         interval: tussenPauze,
         dressuurInterval: tussenPauze, trailInterval, speedInterval,
-        speedStart: speedStarttijd, enabledComponents, classComponents, scheduleVersion,
+        speedStart: speedStarttijd, enabledComponents, classComponents, trailMode, classTrailModes, scheduleVersion,
         pauzeMinuten,
         klasseStartTimes,
       };
@@ -1208,6 +1214,7 @@ Plak je data hieronder:`);
       setSavedConfigSignature(JSON.stringify(timingConfig));
       try {
         localStorage.setItem(`startlijst_${wedstrijd}`, JSON.stringify(savedRows));
+        writePlanningBackup(localStorage, wedstrijd, loadedScope, savedRows, timingConfig);
       } catch (storageError) {
         console.warn('Database opgeslagen; lokale backup niet beschikbaar:', storageError);
       }
@@ -1222,6 +1229,20 @@ Plak je data hieronder:`);
     } finally {
       setSaving(false);
     }
+  };
+
+  const restorePlanningBackup = () => {
+    try {
+      const restored = readPlanningBackup(localStorage, wedstrijd, loadedScope, rows);
+      const normalized = normalizeSchedule(restored.config);
+      setRows(restored.rows);
+      setDressuurStarttijd(normalized.dressuurStart); setTrailStarttijd(normalized.trailStart); setSpeedStarttijd(normalized.speedStart);
+      setTussenPauze(normalized.dressuurInterval); setTrailInterval(normalized.trailInterval); setSpeedInterval(normalized.speedInterval);
+      setEnabledComponents(normalized.enabledComponents); setClassComponents(normalized.classComponents);
+      setTrailMode(normalized.trailMode); setClassTrailModes(normalized.classTrailModes);
+      setKlasseStartTimes(normalized.klasseStartTimes); setPauzeMinuten(normalized.pauzeMinuten ?? 15); setScheduleVersion(normalized.scheduleVersion ?? null);
+      setDbMessage('Lokale planning hersteld. Controleer en klik Opslaan om deze centraal te bewaren. Deelnemersgegevens zijn behouden.');
+    } catch (error) { setDbMessage(`Herstellen niet uitgevoerd: ${error.message}`); }
   };
 
   const wedstrijdNaam = wedstrijden?.find(w => w.id === wedstrijd)?.naam || '';
@@ -1311,11 +1332,14 @@ Plak je data hieronder:`);
       setSpeedStarttijd(normalized.speedStart);
       setEnabledComponents(normalized.enabledComponents);
       setClassComponents(normalized.classComponents || {});
+      setTrailMode(normalized.trailMode);
+      setClassTrailModes(normalized.classTrailModes);
       setScheduleVersion(normalized.scheduleVersion ?? null);
       setSavedConfigSignature(JSON.stringify({ dressuurStart: normalized.dressuurStart, trailStart: normalized.trailStart,
         speedStart: normalized.speedStart, dressuurInterval: normalized.dressuurInterval,
         trailInterval: normalized.trailInterval, speedInterval: normalized.speedInterval,
         enabledComponents: normalized.enabledComponents, classComponents: normalized.classComponents || {},
+        trailMode: normalized.trailMode, classTrailModes: normalized.classTrailModes,
         klasseStartTimes: normalized.klasseStartTimes, pauzeMinuten: normalized.pauzeMinuten ?? 15, scheduleVersion: normalized.scheduleVersion ?? null }));
       setPauzeMinuten(config.pauzeMinuten ?? 15);
       setKlasseStartTimes(normalized.klasseStartTimes);
@@ -1446,11 +1470,17 @@ Plak je data hieronder:`);
 
   const timingConfig = useMemo(() => ({ dressuurStart: dressuurStarttijd, trailStart: trailStarttijd,
     speedStart: speedStarttijd, dressuurInterval: tussenPauze, trailInterval, speedInterval,
-    enabledComponents, classComponents, klasseStartTimes, pauzeMinuten, scheduleVersion }),
+    enabledComponents, classComponents, trailMode, classTrailModes, klasseStartTimes, pauzeMinuten, scheduleVersion }),
     [dressuurStarttijd, trailStarttijd, speedStarttijd, tussenPauze, trailInterval, speedInterval,
-      enabledComponents, classComponents, klasseStartTimes, pauzeMinuten, scheduleVersion]);
+      enabledComponents, classComponents, trailMode, classTrailModes, klasseStartTimes, pauzeMinuten, scheduleVersion]);
   const schedule = useMemo(() => calculateSchedule(rows, timingConfig), [rows, timingConfig]);
   const calculatedTimesForView = schedule.times;
+  const pairedClass = klasse => trailModeFor(timingConfig, klasse) === 'combined' && ['trail','speed'].every(key => entryComponents({klasse}, normalizeSchedule(timingConfig)).includes(key));
+  const speedClasses = classOrder.filter(klasse => entryComponents({klasse}, normalizeSchedule(timingConfig)).includes('speed'));
+  const allSpeedAutomatic = speedClasses.length > 0 && speedClasses.every(pairedClass);
+  const summaryStart = key => key === 'speed' && speedClasses.some(pairedClass)
+    ? (allSpeedAutomatic ? 'automatisch na Stijltrail' : `${timingConfig.speedStart || '—'} (afzonderlijk); aansluitend automatisch`)
+    : timingConfig[`${key}Start`] || '—';
 
   const entryCount = filtered.filter((r) => r.type === 'entry').length;
   const breakCount = filtered.filter((r) => isPlanningBlock(r)).length;
@@ -1524,7 +1554,7 @@ Plak je data hieronder:`);
       '<body>' +
       '<h1>Startlijst ' + html(wedstrijdNaam || 'Wedstrijd') + '</h1>' +
       '<p>Gegenereerd op: ' + new Date().toLocaleString() + '</p>' +
-      '<p>' + COMPONENTS.filter(c => enabledComponents.includes(c.key)).map(c => `${c.label}: ${timingConfig[`${c.key}Start`] || '—'} / ${timingConfig[`${c.key}Interval`]} min`).join(' | ') + '</p>' +
+      '<p>' + COMPONENTS.filter(c => enabledComponents.includes(c.key)).map(c => `${c.label}: ${summaryStart(c.key)} / ${timingConfig[`${c.key}Interval`]} min`).join(' | ') + '</p>' +
       '<table>' +
       '<tr>' +
       '<th>#</th>' +
@@ -1686,7 +1716,8 @@ Plak je data hieronder:`);
                   const setInterval = { dressuur: setTussenPauze, trail: setTrailInterval, speed: setSpeedInterval }[key];
                   return <fieldset key={key}>
                     <label><input type="checkbox" checked={enabledComponents.includes(key)} onChange={e => setEnabledComponents(prev => e.target.checked ? [...prev, key] : prev.filter(c => c !== key))} /> {label}</label>
-                    <label>Starttijd <input aria-label={`${label} starttijd`} type="time" value={start} disabled={!enabledComponents.includes(key)} onChange={e => { setScheduleVersion(2); setStart(e.target.value); }} /></label>
+                    <label>Starttijd <input aria-label={`${label} starttijd`} type="time" value={key === 'speed' && allSpeedAutomatic ? '' : start} disabled={!enabledComponents.includes(key) || (key === 'speed' && allSpeedAutomatic)} onChange={e => { setScheduleVersion(2); setStart(e.target.value); }} /></label>
+                    {key === 'speed' && allSpeedAutomatic && <small>Automatisch na Stijltrail per combinatie.</small>}
                     <label>Interval (min) <input aria-label={`${label} interval`} type="number" min="1" step="1" value={interval} disabled={!enabledComponents.includes(key)} onChange={e => { setScheduleVersion(2); setInterval(Number(e.target.value)); }} /></label>
                   </fieldset>;
                 })}
@@ -1728,6 +1759,15 @@ Plak je data hieronder:`);
           </div>
         </div>
 
+        {showAdvancedTiming && <div className={`${cardClass} p-4`}>
+          <label className="font-medium text-sm">Volgorde trailonderdelen — algemene instelling
+            <select aria-label="Algemene trailplanning" value={trailMode} onChange={e => setTrailMode(e.target.value)} className="border rounded p-2 ml-2">
+              <option value="separate">Afzonderlijke onderdelen</option>
+              <option value="combined">Stijltrail en Speedtrail aansluitend per combinatie</option>
+            </select>
+          </label>
+          <p className="text-sm text-gray-600 mt-2">Bij aansluitend rijden begint Speedtrail na het Stijltrailinterval van dezelfde combinatie. De volgende combinatie volgt na beide intervallen. Klassen zonder Speedtrail reserveren alleen Stijltrail. Afwijkende keuzes per klasse blijven behouden. Een onderbreking in één trailonderdeel kan in deze modus het hele paar verschuiven, zodat beide ritten aansluitend blijven.</p>
+        </div>}
         {/* Per-klasse starttijden configuratie */}
         {showAdvancedTiming && classOrder.length > 0 && (
           <div className={`${cardClass} p-4`}>
@@ -1743,12 +1783,22 @@ Plak je data hieronder:`);
               {classOrder.map((klasse) => (
                 <div key={klasse} className="border rounded p-3 bg-gray-50">
                   <div className="font-medium text-sm mb-2 text-gray-700">{klasse}</div>
+                  <label className="text-sm">Trailplanning
+                    <select aria-label={`${klasse} trailplanning`} value={classTrailModes[klasse] || ''}
+                      disabled={!getClass(klasse)?.requiredComponents.includes('Speedtrail')}
+                      onChange={e => { const mode=e.target.value; setClassTrailModes(previous => { const next={...previous}; if(mode)next[klasse]=mode;else delete next[klasse];return next; }); }}>
+                      <option value="">Volg algemene instelling</option>
+                      <option value="separate">Afzonderlijke onderdelen</option>
+                      <option value="combined">Aansluitend per combinatie</option>
+                    </select>
+                  </label>
+                  {pairedClass(klasse) && <p className="text-xs text-gray-500">Speedtrailstart wordt automatisch berekend. Een eerder ingevulde tijd blijft bewaard voor afzonderlijke planning.</p>}
                   <div className="sl-timing-fields">
                     {COMPONENTS.filter(c => enabledComponents.includes(c.key) && (!getClass(klasse) || getClass(klasse).requiredComponents.includes(c.label))).map(c => {
                       const selected = classComponents[klasse] || COMPONENTS.map(x => x.key);
                       return <label key={c.key}>
                         <input type="checkbox" checked={selected.includes(c.key)} onChange={e => setClassComponents(prev => ({ ...prev, [klasse]: e.target.checked ? [...selected, c.key] : selected.filter(k => k !== c.key) }))} /> {c.label}
-                        <input type="time" aria-label={`${klasse} ${c.label} starttijd`} disabled={!selected.includes(c.key)} value={klasseStartTimes[klasse]?.[c.key] || ''}
+                        <input type="time" aria-label={`${klasse} ${c.label} starttijd`} disabled={!selected.includes(c.key) || (c.key === 'speed' && pairedClass(klasse))} value={c.key === 'speed' && pairedClass(klasse) ? '' : klasseStartTimes[klasse]?.[c.key] || ''}
                           onChange={e => setKlasseStartTimes(prev => ({ ...prev, [klasse]: { ...prev[klasse], [c.key]: e.target.value } }))} />
                       </label>;
                     })}
@@ -1763,6 +1813,7 @@ Plak je data hieronder:`);
         <div className={`${cardClass} p-4`}>
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-semibold text-gray-900">Data laden</h2>
+            <button type="button" className="px-3 py-1 border rounded text-sm" disabled={!wedstrijd || loadingFromDB} onClick={restorePlanningBackup}>Herstel lokale planning</button>
             
             <div className="flex items-center gap-3">
               <label className="cursor-pointer px-3 py-2 border-2 border-dashed border-gray-300 rounded hover:border-blue-400 hover:bg-blue-50 transition-colors text-sm">
@@ -2417,7 +2468,7 @@ Plak je data hieronder:`);
 
               <div className="border-t pt-3 mt-3 text-xs text-gray-500 space-y-1">
                 {COMPONENTS.filter(c => enabledComponents.includes(c.key)).map(c => <div key={c.key}>
-                  {c.label}: <span className="font-mono">{timingConfig[`${c.key}Start`] || '—'}</span> · {timingConfig[`${c.key}Interval`]} minuten
+                  {c.label}: <span className="font-mono">{summaryStart(c.key)}</span> · {timingConfig[`${c.key}Interval`]} minuten
                 </div>)}
               </div>
             </div>

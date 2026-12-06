@@ -30,6 +30,8 @@ export function normalizeSchedule(config = {}) {
     enabledComponents: config.enabledComponents ?? ['dressuur', 'trail', 'speed'],
     klasseStartTimes: canonicalClasses(config.klasseStartTimes),
     classComponents: canonicalClasses(config.classComponents),
+    trailMode: config.trailMode ?? 'separate',
+    classTrailModes: canonicalClasses(config.classTrailModes),
   };
 }
 export function entryComponents(row, config) {
@@ -41,7 +43,7 @@ export function entryComponents(row, config) {
 export function blockMatchesClass(row, klasse) {
   return !klasse || !row.classes?.length || row.classes.some(c => classKey(c) === classKey(klasse));
 }
-export function calculateSchedule(rows, rawConfig) {
+function calculateLegacySchedule(rows, rawConfig) {
   const config = normalizeSchedule(rawConfig);
   const times = {}, warnings = [], slots = [];
   const current = Object.fromEntries(COMPONENTS.map(({ key }) => [key, minutes(config[`${key}Start`])]));
@@ -105,9 +107,154 @@ export function validateSchedule(rows, rawConfig) {
   for (const { key, label } of COMPONENTS) {
     if (!Number.isInteger(config[`${key}Interval`]) || config[`${key}Interval`] < 1) throw new Error(`${label}: voer een positief interval in hele minuten in.`);
   }
+  if (!TRAIL_MODES.includes(config.trailMode) || Object.values(config.classTrailModes).some(mode => !TRAIL_MODES.includes(mode))) throw new Error('Kies een geldige planningswijze voor de trailonderdelen.');
   for (const row of rows.filter(isPlanningBlock)) {
+    if (row.startMode != null && !['automatic', 'fixed'].includes(row.startMode)) throw new Error('Kies een geldige begintijdmodus voor Traillopen.');
+    if (row.startMode === 'fixed' && (row.type !== 'walk' || minutes(row.fixedStart) == null)) throw new Error('Traillopen: voer een geldige vaste begintijd in.');
     if (!Number.isInteger(Number(row.duration)) || Number(row.duration) < 1) throw new Error(`${blockTitle(row)}: voer een positieve duur in hele minuten in.`);
     if (row.components && !row.components.length) throw new Error(`${blockTitle(row)}: selecteer minimaal één wedstrijdonderdeel.`);
-    if (row.type === 'walk' && !row.classes?.length) throw new Error('Traillopen: selecteer minimaal één klasse.');
   }
+}
+
+export const TRAIL_MODES = ['separate', 'combined'];
+export const trailModeFor = (config, klasse) => {
+  const override = Object.entries(config.classTrailModes || {}).find(([key]) => classKey(key) === classKey(klasse))?.[1];
+  return override || config.trailMode || 'separate';
+};
+export const fixedWalk = row => row.type === 'walk' && row.startMode === 'fixed';
+export function walkEndTime(row) {
+  const start = minutes(row.fixedStart);
+  return start == null || !Number.isFinite(Number(row.duration)) ? '' : clock(start + Number(row.duration));
+}
+
+// Existing lists continue through the original engine unless a new feature is explicitly enabled.
+// Every view/export still calls this one public function with the complete, unfiltered list.
+export function calculateSchedule(rows, rawConfig) {
+  const config = normalizeSchedule(rawConfig);
+  if (!rows.some(fixedWalk) && config.trailMode !== 'combined' && !Object.values(config.classTrailModes).includes('combined')) {
+    return calculateLegacySchedule(rows, rawConfig);
+  }
+  return calculateAdvancedSchedule(rows, config);
+}
+function calculateAdvancedSchedule(rows, config) {
+  const times = {}, warnings = [], slots = [], reservations = [];
+  const current = Object.fromEntries(COMPONENTS.map(({key}) => [key, minutes(config[`${key}Start`])]));
+  const pending = {dressuur:0,trail:0,speed:0}, floor = {dressuur:null,trail:null,speed:null};
+  const seen = Object.fromEntries(COMPONENTS.map(({key}) => [key,new Set()]));
+  const used = new Set();
+  let jointPending = 0, previousCombined = false;
+  const components = row => entryComponents(row, config);
+  const combined = row => trailModeFor(config,row.klasse)==='combined' && ['trail','speed'].every(key=>components(row).includes(key));
+  const available = new Set(rows.filter(r=>!isPlanningBlock(r)).flatMap(components));
+  const blockComponents = row => (row.components ?? (row.type==='walk'?['trail','speed']:COMPONENTS.map(c=>c.key)))
+    .filter(key=>config.enabledComponents.includes(key) && available.has(key) && (!row.classes?.length || row.classes.some(klasse=>components({klasse}).includes(key))));
+  rows.forEach((row,index)=>{
+    times[row.id??index] = {type:row.type,...Object.fromEntries(COMPONENTS.flatMap(({key})=>[[key,''],[`${key}End`,'']]))};
+    if (!fixedWalk(row)) return;
+    const start=minutes(row.fixedStart), end=start+Number(row.duration);
+    if(start==null){warnings.push(`${blockDescription(row)}: vul een geldige vaste begintijd in.`);return;}
+    for(const key of blockComponents(row)) {
+      times[row.id??index][key]=clock(start); times[row.id??index][`${key}End`]=clock(end);
+      reservations.push({row,key,start,end,fixed:true});
+    }
+  });
+  // Fixed windows are reservations even if the display row is moved below participants.
+  for(let i=0;i<reservations.length;i++)for(let j=i+1;j<reservations.length;j++){
+    const a=reservations[i],b=reservations[j];
+    if(a.row!==b.row&&a.key===b.key&&a.start<b.end&&b.start<a.end)
+      warnings.push(`Conflict tussen vaste planningsblokken: ${a.row.label||blockTitle(a.row)} en ${b.row.label||blockTitle(b.row)} (${COMPONENTS.find(c=>c.key===a.key).label}).`);
+  }
+  const reserve=(start,phases,row)=>{
+    if(start==null)return null;
+    let candidate=start;
+    // Each move passes a reservation endpoint. Iterating handles consecutive/overlapping windows.
+    for(let n=0;n<=reservations.length;n++){
+      let next=candidate;
+      for(const phase of phases)for(const block of reservations){
+        if(block.row===row||block.key!==phase.key)continue;
+        if(candidate+phase.offset<block.end && block.start<candidate+phase.offset+phase.duration)
+          next=Math.max(next,block.end-phase.offset);
+      }
+      if(next===candidate)break;
+      candidate=next;
+    }
+    if(candidate!==start)warnings.push(`${isPlanningBlock(row)?blockDescription(row):`${row.ruiter||'Deelnemer'} / ${row.paard||''}`}: geplande start ${clock(start)} verschoven naar ${clock(candidate)} vanwege een planningsblok.`);
+    return candidate;
+  };
+  const nextEntry=index=>rows.slice(index+1).find(r=>!isPlanningBlock(r)&&components(r).some(key=>key==='trail'||key==='speed'));
+  const anchor=(key,row)=>{
+    const klass=classKey(row.klasse);
+    if(!seen[key].has(klass)){
+      const override=minutes(classSettings(config.klasseStartTimes,row.klasse)[key]);
+      if(override!=null){
+        const planned=override+pending[key];
+        if(current[key]!=null&&used.has(key)&&planned<current[key])warnings.push(`${COMPONENTS.find(c=>c.key===key).label}: klasse ${row.klasse} begint vóór het einde van het vorige blok.`);
+        current[key]=Math.max(planned,floor[key]??planned);
+      }
+      seen[key].add(klass);
+    }
+    pending[key]=0;floor[key]=null;
+    return current[key];
+  };
+  const slot=(row,key,start)=>{
+    if(start==null)return;
+    times[row.id][key]=clock(start);
+    const end=start+config[`${key}Interval`];
+    slots.push({row,key,label:COMPONENTS.find(c=>c.key===key).label,start,end});
+    current[key]=end;used.add(key);
+  };
+  rows.forEach((original,index)=>{
+    const row=original.id==null?{...original,id:index}:original;
+    const result=times[row.id];
+    if(fixedWalk(row))return;
+    if(isPlanningBlock(row)){
+      const keys=blockComponents(row),duration=Math.max(0,Number(row.duration??config.pauzeMinuten??15));
+      const next=nextEntry(index),joint=keys.some(k=>k==='trail'||k==='speed')&&(next?combined(next):previousCombined);
+      if(joint){
+        const trailKeys=keys.filter(k=>k==='trail'||k==='speed');
+        let start=current.trail??(next?minutes(classSettings(config.klasseStartTimes,next.klasse).trail):null);
+        if(start!=null)start=Math.max(start,used.has('speed')?current.speed??start:start,floor.speed??start);
+        start=reserve(start,trailKeys.map(key=>({key,offset:0,duration})),row);
+        if(start!=null){
+          for(const key of trailKeys){result[key]=clock(start);result[`${key}End`]=clock(start+duration);reservations.push({row,key,start,end:start+duration});}
+          current.trail=current.speed=start+duration;
+          floor.trail=floor.speed=start+duration;
+        }
+        pending.trail+=duration;pending.speed+=duration;jointPending+=duration;
+      }
+      for(const key of keys.filter(key=>!joint||key==='dressuur')){
+        if(current[key]==null){
+          const nextForKey=rows.slice(index+1).find(r=>!isPlanningBlock(r)&&components(r).includes(key));
+          if(nextForKey)current[key]=minutes(classSettings(config.klasseStartTimes,nextForKey.klasse)[key]);
+        }
+        const start=reserve(current[key],[{key,offset:0,duration}],row);
+        pending[key]+=duration;
+        if(start!=null){result[key]=clock(start);result[`${key}End`]=clock(start+duration);current[key]=floor[key]=start+duration;reservations.push({row,key,start,end:start+duration});}
+      }
+      return;
+    }
+    const active=components(row);
+    if(active.includes('dressuur'))slot(row,'dressuur',reserve(anchor('dressuur',row),[{key:'dressuur',offset:0,duration:config.dressuurInterval}],row));
+    if(combined(row)){
+      const klass=classKey(row.klasse),override=!seen.trail.has(klass)?minutes(classSettings(config.klasseStartTimes,row.klasse).trail):null;
+      let start=override==null?current.trail:override+jointPending;
+      const earliest=Math.max(used.has('trail')?current.trail??0:0,used.has('speed')?current.speed??0:0,floor.trail??0,floor.speed??0);
+      if(start!=null&&start<earliest){warnings.push(`Gecombineerde trail: start van klasse ${row.klasse} verschoven naar ${clock(earliest)} om het vorige blok af te ronden.`);start=earliest;}
+      if(!seen.speed.has(klass)&&minutes(classSettings(config.klasseStartTimes,row.klasse).speed)!=null)
+        warnings.push(`${row.klasse}: de opgeslagen handmatige Speedtrailstart wordt niet gebruikt; Speedtrail volgt automatisch op Stijltrail.`);
+      start=reserve(start,[{key:'trail',offset:0,duration:config.trailInterval},{key:'speed',offset:config.trailInterval,duration:config.speedInterval}],row);
+      if(start!=null){slot(row,'trail',start);slot(row,'speed',start+config.trailInterval);current.trail=current.speed;}
+      for(const key of ['trail','speed']){seen[key].add(klass);pending[key]=0;floor[key]=null;}
+      jointPending=0;previousCombined=true;
+    }else{
+      for(const key of active.filter(key=>key!=='dressuur'))slot(row,key,reserve(anchor(key,row),[{key,offset:0,duration:config[`${key}Interval`]}],row));
+      jointPending=0;previousCombined=false;
+    }
+  });
+  for(let i=0;i<slots.length;i++)for(let j=i+1;j<slots.length;j++){
+    const a=slots[i],b=slots[j];
+    const same=a.row.id===b.row.id||(a.row.ruiter&&a.row.paard&&a.row.ruiter.trim().toLowerCase()===b.row.ruiter?.trim().toLowerCase()&&a.row.paard.trim().toLowerCase()===b.row.paard?.trim().toLowerCase());
+    if(a.start<b.end&&b.start<a.end&&(same||a.key===b.key))warnings.push(`Overlap voor ${a.row.ruiter||'deelnemer'} / ${a.row.paard||'paard'}: ${a.label} ${clock(a.start)}–${clock(a.end)} en ${b.label} ${clock(b.start)}–${clock(b.end)}.`);
+  }
+  return {times,warnings:[...new Set(warnings)]};
 }

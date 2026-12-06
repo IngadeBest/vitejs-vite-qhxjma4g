@@ -411,3 +411,11 @@
   .sl-cozy .grid > * { min-width: 0; }
   .sl-cozy .startlijst-editor-col > .p-4 > .flex { flex-wrap: wrap; gap: 12px; }
 }
+.sl-block-summary { margin: 6px 0; max-width: 260px; }
+.sl-block-settings > [hidden] { display: none; }
+.sl-block-settings > div:not([hidden]) { margin-top: 12px; }
+
+.sl-walk-timing { display: grid; gap: .4rem; margin-bottom: .6rem; font-size: .8rem; }
+.sl-walk-timing label { display: flex; flex-direction: column; gap: .2rem; }
+.sl-walk-timing select, .sl-walk-timing input { border: 1px solid #cbd5e1; border-radius: .3rem; padding: .3rem; background: white; }
+.sl-walk-timing small { color: #64748b; max-width: 22rem; }

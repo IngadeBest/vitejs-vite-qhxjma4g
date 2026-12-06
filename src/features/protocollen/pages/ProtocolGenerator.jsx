@@ -7,7 +7,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { padStartnummer, lookupOffset } from '@/lib/startnummer';
 import { useWedstrijden } from "@/features/inschrijven/pages/hooks/useWedstrijden";
 import { useWedstrijdContext } from "@/features/wedstrijden/context/WedstrijdContext";
-import { obstacleOptions, validateCourse } from "@/rules/weh/obstacles";
+import { obstacleOptions, obstacleLabel, obstacleGuidance, validateCourse } from "@/rules/weh/obstacles";
 import { CLASSES, supportsComponent, normalizeClass, normalizeComponent } from "@/rules/weh/classes";
 import { speedEventRules } from "@/rules/weh/speedTrail";
 import jsPDF from 'jspdf';
@@ -65,6 +65,11 @@ export default function ProtocolGenerator() {
   const savingItemsRef = useRef(false);
   const [reloadItems, setReloadItems] = useState(0);
   const [items, setItems] = useState([]);
+  const courseCheck = useMemo(() => config.klasse && config.onderdeel === 'stijl'
+    ? validateCourse(config.klasse, 'Stijltrail', items, {draft:true}) : null, [config.klasse, config.onderdeel, items]);
+  const finalCourseCheck = useMemo(() => config.klasse && config.onderdeel === 'stijl'
+    ? validateCourse(config.klasse, 'Stijltrail', items) : null, [config.klasse, config.onderdeel, items]);
+  const displayItem = item => config.onderdeel === 'stijl' ? obstacleLabel(item, config.klasse) : item;
   const [dbHint, setDbHint] = useState('');
   const [csvRows, setCsvRows] = useState([]);
   const [dbRows, setDbRows] = useState([]);
@@ -91,6 +96,8 @@ export default function ProtocolGenerator() {
     setDbRows([]); setCsvRows([]); setSelectIndex(0); setPdfUrl(null);
   }, [config.wedstrijd_id, config.klasse, selectedRubriek]);
 
+  useEffect(() => { setPdfUrl(null); }, [items, config.onderdeel]);
+
   useEffect(() => () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl); }, [pdfUrl]);
 
   useEffect(() => {
@@ -103,13 +110,14 @@ export default function ProtocolGenerator() {
 
   const saveItemsConfig = async () => {
     if (savingItemsRef.current) return;
+    if (courseCheck && !courseCheck.valid) { setDbMsg('Niet opgeslagen: ' + courseCheck.errors.join(' ')); return; }
     savingItemsRef.current = true; setSavingItems(true);
     const snapshot = [...items];
     try {
       try { localStorage.setItem(protocolKey(config.wedstrijd_id, config.klasse), JSON.stringify(snapshot)); } catch { /* Central storage remains available. */ }
       const saved = await saveProtocol(supabase, config.wedstrijd_id, config.klasse, snapshot, savedItems);
       setSavedItems(saved);
-      setDbMsg(`Opgeslagen bij de wedstrijd: ${saved.length} hindernissen. Beschikbaar op andere apparaten.`);
+      setDbMsg(`Opgeslagen bij de wedstrijd: ${saved.length} hindernissen. Beschikbaar op andere apparaten.${finalCourseCheck && !finalCourseCheck.valid ? ' Concept: vul het parcours aan voordat je een PDF maakt.' : ''}`);
     } catch (error) { setDbMsg('Niet centraal opgeslagen: ' + error.message); }
     finally { savingItemsRef.current = false; setSavingItems(false); }
   };
@@ -417,7 +425,7 @@ export default function ProtocolGenerator() {
     const text = (items || [])
       .map((item, idx) => {
         if (Array.isArray(item)) return `${idx + 1}. ${item.filter(Boolean).join(' - ')}`;
-        return `${idx + 1}. ${String(item || '').trim()}`;
+        return `${idx + 1}. ${String(config.onderdeel === 'stijl' ? obstacleLabel(item, config.klasse) : item || '').trim()}`;
       })
       .filter((line) => !/\d+\.\s*$/.test(line))
       .join('\n');
@@ -452,7 +460,7 @@ export default function ProtocolGenerator() {
     }
 
     const check = validateCourse(levelCode, 'Stijltrail', lines);
-    if (!check.valid || check.review.length) { alert([...check.errors, ...check.review].join('\n')); return; }
+    if (!check.valid) { alert(check.errors.join('\n')); return; }
     const doc = new jsPDF({ unit: 'pt', format: 'A4', orientation: 'landscape' });
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();
@@ -499,7 +507,7 @@ export default function ProtocolGenerator() {
     doc.setFontSize(12);
 
     let y = 68;
-    lines.forEach((line, idx) => {
+    lines.map(line => obstacleLabel(line, levelCode)).forEach((line, idx) => {
       const text = /^\d+[.)\-:\s]/.test(line) ? line : `${idx + 1}. ${line}`;
       const wrapped = doc.splitTextToSize(text, listW);
       doc.text(wrapped, listX, y);
@@ -516,6 +524,11 @@ export default function ProtocolGenerator() {
   };
 
   const exportAllTrailParcours = () => {
+    const errors = TRAIL_LEVELS.flatMap(level => {
+      const lines = parseParcoursLines(parcoursByLevel[level.code]);
+      return lines.length ? validateCourse(level.code, 'Stijltrail', lines).errors.map(message => `${level.label}: ${message}`) : [];
+    });
+    if (errors.length) { alert(errors.join('\n')); return; }
     TRAIL_LEVELS.forEach((level) => {
       if (parseParcoursLines(parcoursByLevel[level.code]).length > 0) {
         exportTrailParcoursPdf(level.code);
@@ -524,34 +537,28 @@ export default function ProtocolGenerator() {
   };
 
   const handleDragStart = (e, item, fromAvailable) => {
-    draggedItem.current = item;
+    draggedItem.current = item; // index for selected occurrences, name for catalog choices
     draggedFromAvailable.current = fromAvailable;
     e.dataTransfer.effectAllowed = 'move';
   };
   const handleDragOver = (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; };
-  const handleDrop = (e, targetItem, isAvailableList) => {
-    e.preventDefault();
-    if (!draggedItem.current) return;
-    const draggedObstakel = draggedItem.current;
-    if (isAvailableList && !draggedFromAvailable.current) {
-      const idx = items.findIndex(i => i === draggedObstakel);
-      if (idx >= 0) { const n = [...items]; n.splice(idx, 1); setItems(n); }
-    } else if (!isAvailableList) {
-      if (draggedFromAvailable.current) {
-        const n = [...items];
-        if (targetItem) n.splice(items.indexOf(targetItem), 0, draggedObstakel);
-        else n.push(draggedObstakel);
-        setItems(n);
-      } else {
-        if (targetItem && draggedObstakel !== targetItem) {
-          const n = [...items];
-          n.splice(items.indexOf(draggedObstakel), 1);
-          n.splice(n.indexOf(targetItem), 0, draggedObstakel);
-          setItems(n);
-        }
+  const handleDrop = (e, targetIndex, isAvailableList) => {
+    e.preventDefault(); e.stopPropagation();
+    const source = draggedItem.current;
+    if (source === null) return;
+    const fromAvailable = draggedFromAvailable.current;
+    setItems(previous => {
+      const next = [...previous];
+      if (isAvailableList) { if (!fromAvailable) next.splice(source, 1); }
+      else if (fromAvailable) next.splice(targetIndex ?? next.length, 0, source);
+      else {
+        const [item] = next.splice(source, 1);
+        const target = targetIndex == null ? next.length : targetIndex > source ? targetIndex - 1 : targetIndex;
+        next.splice(target, 0, item);
       }
-    }
-    draggedItem.current = null; draggedFromAvailable.current = false;
+      return next;
+    });
+    draggedItem.current = null;
   };
   const availableObstakels = useMemo(() => {
     if (!config.klasse || config.onderdeel !== 'stijl') return [];
@@ -640,7 +647,7 @@ export default function ProtocolGenerator() {
               <div style={{ fontWeight: 600, marginBottom: 8, color: '#6b7280', fontSize: 13 }}>📋 BESCHIKBAAR ({availableObstakels.length})</div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 {availableObstakels.map((o, i) => (
-                  <div key={i} draggable onDragStart={(e) => handleDragStart(e, o, true)} onClick={() => setItems([...items, o])}
+                  <div key={i} role="button" tabIndex={0} aria-label={`Voeg ${o} toe`} onKeyDown={e => { if(e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setItems([...items,o]); } }} draggable onDragStart={(e) => handleDragStart(e, o, true)} onClick={() => setItems([...items, o])}
                     style={{ padding: '8px 12px', background: 'white', border: '1px solid #e5e7eb', borderRadius: 6, cursor: 'grab', fontSize: 13 }}>{o}</div>
                 ))}
               </div>
@@ -650,9 +657,20 @@ export default function ProtocolGenerator() {
               <div style={{ fontWeight: 600, marginBottom: 8, color: '#1e40af', fontSize: 13 }}>✅ GESELECTEERD ({items.length})</div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 {items.map((o, i) => (
-                  <div key={i} draggable onDragStart={(e) => handleDragStart(e, o, false)} onDragOver={handleDragOver} onDrop={(e) => handleDrop(e, o, false)}
+                  <div key={i} aria-label={`Hindernis ${i + 1}`} draggable onDragStart={(e) => handleDragStart(e, i, false)} onDragOver={handleDragOver} onDrop={(e) => handleDrop(e, i, false)}
                     style={{ padding: '8px 12px', background: 'white', border: '1px solid #93c5fd', borderRadius: 6, cursor: 'grab', fontSize: 13, display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ color: '#9ca3af', fontWeight: 600, minWidth: 24 }}>{i + 1}.</span><span style={{ flex: 1 }}>{o}</span>
+                    <span style={{ color: '#9ca3af', fontWeight: 600, minWidth: 24 }}>{i + 1}.</span><div style={{ flex: 1 }}><span>{displayItem(o)}</span>
+                      {obstacleGuidance(o,config.klasse) && <details style={{fontSize:12,marginTop:4}} onClick={e => e.stopPropagation()}>
+                        <summary>Uitvoering en beoordeling</summary>
+                        {obstacleGuidance(o,config.klasse).instructions.map((text,index) => <p key={index}>{text}</p>)}
+                        <p>{obstacleGuidance(o,config.klasse).criteria}</p>
+                        <small>WEH 2026 v10, p. {obstacleGuidance(o,config.klasse).sourcePages.join(', ')}</small>
+                      </details>}
+                      {courseCheck?.issues.filter(issue => issue.index === i).map((issue, n) => <p key={n} role="status" style={{margin:'4px 0',color:issue.severity === 'error' ? '#b91c1c' : '#92400e'}}>{issue.message}</p>)}
+                      {courseCheck?.issues.some(issue => issue.index === i && issue.severity === 'error') && <select aria-label={`Vervang hindernis ${i + 1}`} value="" onChange={e => setItems(previous => previous.map((item, index) => index === i ? e.target.value : item))}>
+                        <option value="">Kies een geldige hindernis</option>{availableObstakels.map(name => <option key={name}>{name}</option>)}
+                      </select>}
+                    </div>
                     <button onClick={(e) => { e.stopPropagation(); setItems(items.filter((_, idx) => idx !== i)); }} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: 16 }}>×</button>
                   </div>
                 ))}
@@ -678,9 +696,13 @@ export default function ProtocolGenerator() {
         <div style={{display:"grid",gridTemplateColumns:"1fr 420px",gap:24,alignItems:"start"}}>
           <div>
             {renderItemsEditor()}
+            {courseCheck && <div aria-label="Parcourscontrole" style={{marginTop:12}}>
+              {courseCheck.issues.filter(issue => issue.index == null).map((issue,i) => <p key={i} role="status" style={{color:issue.severity === 'error' ? '#b91c1c' : '#92400e'}}>{issue.message}</p>)}
+              {!courseCheck.valid && <p role="alert">Corrigeer de gemarkeerde hindernissen voordat je opslaat of doorgaat.</p>}
+            </div>}
             {config.onderdeel === 'stijl' && (
               <div style={{ marginTop: 12, display: 'flex', gap: 8, padding: 12, background: '#f0f9ff', borderRadius: 8, border: '1px solid #bae6fd' }}>
-                <button disabled={savingItems} onClick={saveItemsConfig} style={{ flex: 1, background: '#0ea5e9', color: 'white', border: 'none', padding: '8px 16px', borderRadius: 6 }}>{savingItems ? 'Opslaan…' : 'Opslaan bij wedstrijd'}</button>
+                <button disabled={savingItems || (courseCheck && !courseCheck.valid)} onClick={saveItemsConfig} style={{ flex: 1, background: '#0ea5e9', color: 'white', border: 'none', padding: '8px 16px', borderRadius: 6 }}>{savingItems ? 'Opslaan…' : 'Opslaan bij wedstrijd'}</button>
                 <button onClick={loadItemsConfig} style={{ flex: 1, background: '#06b6d4', color: 'white', border: 'none', padding: '8px 16px', borderRadius: 6 }}>Opgeslagen parcours laden</button>
                 <button onClick={restoreLocalItems} style={{ background: '#ef4444', color: 'white', border: 'none', padding: '8px 16px', borderRadius: 6 }}>Lokale configuratie terughalen</button>
               </div>
@@ -703,7 +725,7 @@ export default function ProtocolGenerator() {
               <tbody>
                 {items.map((o,i)=>(
                   <tr key={`prev-${i}`} style={{ borderTop:"1px solid #f0f0f0" }}>
-                    {config.onderdeel === 'speed' && Array.isArray(o) ? <><td>{o[0]}</td><td style={{ fontSize: 12, color: '#666' }}>{o[1]}</td></> : <><td>{i+1}</td><td>{Array.isArray(o) ? o.filter(v => typeof v === 'string' && v).join(' • ') : o}</td></>}
+                    {config.onderdeel === 'speed' && Array.isArray(o) ? <><td>{o[0]}</td><td style={{ fontSize: 12, color: '#666' }}>{o[1]}</td></> : <><td>{i+1}</td><td>{Array.isArray(o) ? o.filter(v => typeof v === 'string' && v).join(' • ') : displayItem(o)}</td></>}
                   </tr>
                 ))}
               </tbody>
@@ -718,7 +740,7 @@ export default function ProtocolGenerator() {
         </div>
         <div style={{ marginTop: 24, display: "flex", gap: 10 }}>
           <button onClick={() => setStap(1)}>Terug</button>
-          <button onClick={() => setStap(3)} disabled={!items.length || (csvRows.length === 0 && dbRows.length === 0)} style={{ opacity: (!items.length || (csvRows.length === 0 && dbRows.length === 0)) ? 0.5 : 1 }}>Volgende: Overzicht & PDF</button>
+          <button onClick={() => { if (!finalCourseCheck || finalCourseCheck.valid) setStap(3); }} disabled={(finalCourseCheck && !finalCourseCheck.valid) || !items.length || (csvRows.length === 0 && dbRows.length === 0)} style={{ opacity: (!items.length || (csvRows.length === 0 && dbRows.length === 0)) ? 0.5 : 1 }}>Volgende: Overzicht & PDF</button>
         </div>
       </div>
     </div>
@@ -801,9 +823,10 @@ export default function ProtocolGenerator() {
                     rows={12}
                     value={parcoursByLevel[level.code]}
                     onChange={(e) => updateParcoursLines(level.code, e.target.value)}
-                    placeholder={`1. Slalom\n2. Brug\n3. Tonnen`}
+                    placeholder={`1. Slalom\n2. Brug\n3. 3 Tonnen`}
                     style={{ width: '100%', resize: 'vertical' }}
                   />
+                  {parcoursByLevel[level.code].trim() && validateCourse(level.code, 'Stijltrail', parseParcoursLines(parcoursByLevel[level.code]), {draft:true}).issues.map((issue,i) => <p key={i} role="status" style={{fontSize:12,color:issue.severity === 'error' ? '#b91c1c' : '#92400e'}}>{issue.index == null ? '' : `Hindernis ${issue.index+1}: `}{issue.message}</p>)}
                 </div>
               ))}
             </div>
