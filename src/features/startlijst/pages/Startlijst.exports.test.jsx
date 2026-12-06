@@ -43,7 +43,8 @@ it('generates a real PDF containing both block types, classes and Speedtrail', a
   expect(data).toContain('Speedtrail');
   expect(data).toContain('Traillopen:');
   expect(data).toContain('WE2, WE3');
-  expect(data).toContain('Pauze: Koffie');
+  expect(data).toContain('Koffie');
+  expect(data).toContain('Planningsblok');
   expect(data).toContain('11:08');
 });
 
@@ -57,8 +58,10 @@ it('renders independent times and labeled blocks in image export', async () => {
   await exportToImage(rows, {}, times);
   const labels = ctx.fillText.mock.calls.map(args => args[0]);
   expect(labels).toContain('Speedtrail');
-  expect(labels).toContain('Traillopen: Parcours verkennen (WE2, WE3)');
-  expect(labels).toContain('10:06–10:16');
+  expect(labels).toContain('Traillopen: 10:06 – 10:16 (WE2, WE3) — Parcours verkennen');
+  const headers=['Startnummer','Klasse','Ruiter','Paard','Dressuur','Stijltrail','Speedtrail'];
+  expect(labels.filter(label=>headers.includes(label))).toEqual(headers);
+  expect(labels.indexOf('Traillopen — informatie')).toBeLessThan(labels.indexOf('Startnummer'));
   expect(labels).toContain('11:08');
 });
 
@@ -77,5 +80,5 @@ it('uses fixed windows and consecutive pair times consistently in CSV, Excel, PD
  const ctx={scale:vi.fn(),fillRect:vi.fn(),fillText:vi.fn(),beginPath:vi.fn(),moveTo:vi.fn(),lineTo:vi.fn(),stroke:vi.fn(),createLinearGradient:()=>({addColorStop:vi.fn()})};
  vi.spyOn(HTMLCanvasElement.prototype,'getContext').mockReturnValue(ctx);vi.spyOn(HTMLCanvasElement.prototype,'toBlob').mockImplementation(cb=>cb(new Blob(['image'])));
  await exportToImage(filtered,{},full);const labels=ctx.fillText.mock.calls.map(args=>args[0]);
- expect(labels).toContain('12:30–12:50');expect(labels).toContain('13:09');expect(labels).toContain('13:15');expect(labels.filter(t=>String(t).startsWith('Traillopen:'))).toHaveLength(1);
+ expect(labels).toContain('Traillopen: 12:30 – 12:50 (WE2) — Vooraf verkennen');expect(labels).toContain('13:09');expect(labels).toContain('13:15');expect(labels.filter(t=>String(t).startsWith('Traillopen:'))).toHaveLength(1);
 });

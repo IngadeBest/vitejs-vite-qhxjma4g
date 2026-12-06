@@ -419,3 +419,8 @@
 .sl-walk-timing label { display: flex; flex-direction: column; gap: .2rem; }
 .sl-walk-timing select, .sl-walk-timing input { border: 1px solid #cbd5e1; border-radius: .3rem; padding: .3rem; background: white; }
 .sl-walk-timing small { color: #64748b; max-width: 22rem; }
+
+.sl-walk-notices { padding: 1rem 1.5rem; border: 2px solid #285f65; border-radius: .75rem; background: #edf5f5; color: #102754; }
+.sl-walk-notices h2 { font-weight: 700; margin-bottom: .5rem; }
+.sl-walk-notices p { padding: .5rem 0; font-weight: 600; overflow-wrap: anywhere; }
+@media print { .sl-walk-notices { background: white; border-color: black; break-inside: avoid; } }

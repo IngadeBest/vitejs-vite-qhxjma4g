@@ -1,3 +1,4 @@
+import { planningNotice, walkNotices, VISUAL_COLUMNS, wrapNotice } from '../presentation';
 import { readPlanningBackup, writePlanningBackup } from '../planningBackup';
 import { backupEntries } from '../backupEntries';
 import { CLASSES, getClass, normalizeClass } from "@/rules/weh/classes";
@@ -253,52 +254,24 @@ export async function generateSimplePDF(title, rows, calculatedTimes = {}, wedst
     });
   }
   
-  const tableStartY = infoData.length > 0 ? doc.lastAutoTable.finalY + 16 : infoStartY + 16;
+  let tableStartY = infoData.length > 0 ? doc.lastAutoTable.finalY + 16 : infoStartY + 16;
 
-  // Groepeer per klasse met alleen klasse headers (geen klasse kolom in tabel)
-  const body = [];
-  let currentKlasse = null;
-  
-  rows.forEach((r, i) => {
-    if (isPlanningBlock(r)) {
-      const times = calculatedTimes[r.id || i] || {};
-      const blockColor = r.type === 'walk' ? [237, 245, 245] : [255, 243, 224];
-      body.push([
-        { content: formatBreakWindow(times.dressuur, times.dressuurEnd), styles: { fontStyle: "bold", fillColor: blockColor, textColor: [25, 118, 210] } },
-        { content: formatBreakWindow(times.trail, times.trailEnd), styles: { fontStyle: "bold", fillColor: blockColor, textColor: [56, 142, 60] } },
-        { content: formatBreakWindow(times.speed, times.speedEnd), styles: { fontStyle: "bold", fillColor: blockColor } },
-        { content: "", styles: { fillColor: blockColor } },
-        { content: blockDescription(r), styles: { fontStyle: "bold", fillColor: blockColor } },
-        { content: `${r.duration || 0} minuten`, styles: { fontStyle: "bold", fillColor: blockColor } }
-      ]);
-    } else {
-      // Voeg klasse header toe als nieuwe klasse
-      const rowKlasse = r.klasse || "Onbekend";
-      if (rowKlasse !== currentKlasse) {
-        currentKlasse = rowKlasse;
-        console.log('Adding class header:', rowKlasse);
-        body.push([
-          { content: `Klasse: ${rowKlasse}`, colSpan: 6, styles: { fontStyle: "bold", fillColor: LIGHT_HEAD, textColor: BLUE, halign: "left", fontSize: 11 } }
-        ]);
-      }
-      
-      // Data regel ZONDER # kolom
-      const times = calculatedTimes[r.id || i] || {};
-      body.push([
-        times.dressuur || "--:--",
-        times.trail || "--:--",
-        times.speed || "—",
-        r.startnummer || "",
-        r.ruiter || "",
-        r.paard || "",
-      ]);
-    }
+  const notices = walkNotices(rows, calculatedTimes);
+  if (notices.length) {
+    autoTable(doc, {startY:tableStartY, head:[['Traillopen — informatie']],
+      body:notices.map(n=>[n.text]), theme:'grid', margin:{left:40,right:40},
+      styles:{fontSize:10,cellPadding:8,lineWidth:0.6,lineColor:BORDER},
+      headStyles:{fillColor:BLUE,textColor:255}, bodyStyles:{fillColor:[237,245,245],fontStyle:'bold'}});
+    tableStartY=doc.lastAutoTable.finalY+16;
+  }
+  const body = rows.filter(r=>r.type!=='walk').map(r => {
+    const times=calculatedTimes[r.id] || {};
+    if(isPlanningBlock(r)) return [{content:`Planningsblok — ${planningNotice(r,times)}`,colSpan:7,styles:{fontStyle:'bold',fillColor:[255,243,224]}}];
+    return [r.startnummer || '', normalizeKlasse(r.klasse) || '',r.ruiter || '',r.paard || '',times.dressuur || '—',times.trail || '—',times.speed || '—'];
   });
 
-  console.log('Total body rows including headers:', body.length);
-
   autoTable(doc, {
-    head: [["Dressuur", "Stijltrail", "Speedtrail", "Startnr", "Ruiter", "Paard"]],
+    head: [VISUAL_COLUMNS],
     body,
     startY: tableStartY,
     styles: { 
@@ -313,12 +286,8 @@ export async function generateSimplePDF(title, rows, calculatedTimes = {}, wedst
       fontSize: 9
     },
     columnStyles: {
-      0: { cellWidth: 70 },
-      1: { cellWidth: 70 },
-      2: { cellWidth: 70 },
-      3: { cellWidth: 45 },
-      4: { cellWidth: 'auto' },
-      5: { cellWidth: 'auto' }
+      0:{cellWidth:52},1:{cellWidth:48},2:{cellWidth:'auto'},3:{cellWidth:'auto'},
+      4:{cellWidth:55},5:{cellWidth:55},6:{cellWidth:55}
     },
     margin: { left: 40, right: 40 },
   });
@@ -329,18 +298,18 @@ export async function generateSimplePDF(title, rows, calculatedTimes = {}, wedst
 export function exportRows(rows, times) {
   let number = 0;
   return rows.map(row => ({
-    Volgorde: isPlanningBlock(row) ? '' : ++number,
-    Klasse: isPlanningBlock(row) ? blockClasses(row) : normalizeKlasse(row.klasse),
-    ...Object.fromEntries(COMPONENTS.map(c => [c.label, isPlanningBlock(row)
-      ? formatBreakWindow(times[row.id]?.[c.key], times[row.id]?.[`${c.key}End`]) : times[row.id]?.[c.key] || ''])),
     Startnummer: isPlanningBlock(row) ? '' : row.startnummer || '',
+    Klasse: isPlanningBlock(row) ? blockClasses(row) : normalizeKlasse(row.klasse),
     Ruiter: isPlanningBlock(row) ? blockDescription(row) : row.ruiter || '',
     Paard: isPlanningBlock(row) ? `${row.duration} minuten` : row.paard || '',
+    ...Object.fromEntries(COMPONENTS.map(c => [c.label, isPlanningBlock(row)
+      ? formatBreakWindow(times[row.id]?.[c.key], times[row.id]?.[`${c.key}End`]) : times[row.id]?.[c.key] || ''])),
+    Volgorde: isPlanningBlock(row) ? '' : ++number,
   }));
 }
 export function exportCSV(rows, times) {
   const data = exportRows(rows, times);
-  const header = ['Volgorde', 'Klasse', 'Dressuur', 'Stijltrail', 'Speedtrail', 'Startnummer', 'Ruiter', 'Paard'];
+  const header = [...VISUAL_COLUMNS, 'Volgorde'];
   const quote = value => `"${String(value).replace(/"/g, '""')}"`;
   return [header, ...data.map(row => header.map(key => row[key]))].map(row => row.map(quote).join(',')).join('\n');
 }
@@ -399,10 +368,11 @@ export async function exportToImage(rows, meta = {}, calculatedTimes = {}) {
   let itemNr = 0;
 
   rows.forEach((r, idx) => {
+    if(r.type === 'walk') return;
     if (isPlanningBlock(r)) {
       const times = calculatedTimes[r.id || idx] || {};
       entries.push({
-        kind: 'break', blockType: r.type,
+        kind: 'break', blockType: r.type, noticeLines: wrapNotice(`Planningsblok — ${planningNotice(r, times)}`),
         nr: '—',
         klasse: blockClasses(r),
         dressuur: formatBreakWindow(times.dressuur, times.dressuurEnd),
@@ -443,7 +413,10 @@ export async function exportToImage(rows, meta = {}, calculatedTimes = {}) {
   const tableHeadH = 42;
   const rowH = 34;
   const footerH = 44;
-  const height = headerH + tableHeadH + Math.max(1, entries.length) * rowH + footerH;
+  const noticeLines = walkNotices(rows, calculatedTimes).flatMap(n=>wrapNotice(n.text));
+  const noticeH = noticeLines.length ? 44 + noticeLines.length * 24 : 0;
+  const entryHeight = row => row.kind === 'break' ? row.noticeLines.length * 22 + 14 : rowH;
+  const height = headerH + noticeH + tableHeadH + (entries.length ? entries.reduce((sum,row)=>sum+entryHeight(row),0) : rowH) + footerH;
 
   const canvas = document.createElement('canvas');
   const scale = 2;
@@ -471,17 +444,21 @@ export async function exportToImage(rows, meta = {}, calculatedTimes = {}) {
   ctx.fillText(`Klasse: ${klasse} | Rubriek: ${rubriek}`, padding, 100);
 
   const cols = [
-    { key: 'nr', label: '#', x: padding, w: 60 },
-    { key: 'klasse', label: 'Klasse', x: padding + 64, w: 160 },
-    { key: 'dressuur', label: 'Dressuur', x: padding + 230, w: 180 },
-    { key: 'trail', label: 'Stijltrail', x: padding + 420, w: 180 },
-    { key: 'speed', label: 'Speedtrail', x: padding + 610, w: 180 },
-    { key: 'startnummer', label: 'Startnr', x: padding + 800, w: 100 },
-    { key: 'ruiter', label: 'Ruiter', x: padding + 910, w: 300 },
-    { key: 'paard', label: 'Paard', x: padding + 1220, w: 320 },
+    {key:'startnummer',label:'Startnummer',x:padding,w:110},
+    {key:'klasse',label:'Klasse',x:padding+120,w:140},
+    {key:'ruiter',label:'Ruiter',x:padding+270,w:330},
+    {key:'paard',label:'Paard',x:padding+610,w:340},
+    {key:'dressuur',label:'Dressuur',x:padding+960,w:180},
+    {key:'trail',label:'Stijltrail',x:padding+1150,w:180},
+    {key:'speed',label:'Speedtrail',x:padding+1340,w:180},
   ];
-
-  let y = headerH;
+  let y=headerH;
+  if(noticeLines.length) {
+    ctx.fillStyle='#edf5f5';ctx.fillRect(padding,y+8,width-padding*2,noticeH-16);
+    ctx.fillStyle='#102754';ctx.font='700 18px Arial';ctx.fillText('Traillopen — informatie',padding+12,y+30);
+    ctx.font='600 16px Arial';noticeLines.forEach((line,i)=>ctx.fillText(line,padding+12,y+54+i*24,width-padding*2-24));
+    y+=noticeH;
+  }
   ctx.fillStyle = '#f3f6fb';
   ctx.fillRect(0, y, width, tableHeadH);
   ctx.strokeStyle = '#d9e1ee';
@@ -508,26 +485,28 @@ export async function exportToImage(rows, meta = {}, calculatedTimes = {}) {
       return;
     }
 
+    const height = entryHeight(row);
     if (row.kind === 'break') {
       ctx.fillStyle = row.blockType === 'walk' ? '#edf5f5' : '#fff7db';
-      ctx.fillRect(0, y, width, rowH);
+      ctx.fillRect(0, y, width, height);
     } else if (i % 2 === 0) {
       ctx.fillStyle = '#fafcff';
       ctx.fillRect(0, y, width, rowH);
     }
 
     ctx.fillStyle = '#111827';
-    cols.forEach((c) => {
+    if(row.kind === 'break') { ctx.font='700 14px Arial';row.noticeLines.forEach((line,i)=>ctx.fillText(line,padding,y+22+i*22,width-padding*2));ctx.font='500 14px Arial'; }
+    else cols.forEach((c) => {
       const value = row[c.key] ?? '';
       ctx.fillText(String(value), c.x, y + 22, c.w);
     });
 
     ctx.strokeStyle = '#eef2f8';
     ctx.beginPath();
-    ctx.moveTo(0, y + rowH);
-    ctx.lineTo(width, y + rowH);
+    ctx.moveTo(0, y + height);
+    ctx.lineTo(width, y + height);
     ctx.stroke();
-    y += rowH;
+    y += height;
   });
 
   ctx.fillStyle = '#6b7280';
@@ -1502,37 +1481,12 @@ Plak je data hieronder:`);
     if (!printWindow) return;
 
     const calculatedTimes = calculatedTimesForView;
-    let printedEntry = 0;
-    const printRowsHtml = filtered.map((row, index) => {
-      const times = calculatedTimes[row.id || index] || {};
-      if (isPlanningBlock(row)) {
-        return (
-          '<tr class="' + (row.type === 'walk' ? 'walk-row' : 'break-row') + '">' +
-            '<td>—</td>' +
-            '<td>' + blockTitle(row) + '</td>' +
-            '<td class="dressuur">' + formatBreakWindow(times.dressuur, times.dressuurEnd) + '</td>' +
-            '<td class="trail">' + formatBreakWindow(times.trail, times.trailEnd) + '</td>' +
-            '<td>' + formatBreakWindow(times.speed, times.speedEnd) + '</td>' +
-            '<td></td>' +
-            '<td>' + html(blockDescription(row)) + '</td>' +
-            '<td>' + (row.duration || 0) + ' minuten</td>' +
-          '</tr>'
-        );
-      }
-
-      return (
-        '<tr>' +
-          '<td>' + (++printedEntry) + '</td>' +
-          '<td>' + html(normalizeKlasse(row.klasse) || 'Geen klasse') + '</td>' +
-          '<td class="dressuur">' + (times.dressuur || '--:--') + '</td>' +
-          '<td class="trail">' + (times.trail || '--:--') + '</td>' +
-          '<td>' + (times.speed || '—') + '</td>' +
-          '<td>' + html(row.startnummer || '') + '</td>' +
-          '<td>' + html(row.ruiter || '') + '</td>' +
-          '<td>' + html(row.paard || '') + '</td>' +
-        '</tr>'
-      );
+    const printRowsHtml = filtered.filter(row=>row.type!=='walk').map(row => {
+      const times=calculatedTimes[row.id] || {};
+      if(isPlanningBlock(row))return '<tr class="break-row"><td colspan="7">Planningsblok — '+html(planningNotice(row,times))+'</td></tr>';
+      return '<tr>'+[row.startnummer || '',normalizeKlasse(row.klasse) || '',row.ruiter || '',row.paard || '',times.dressuur || '—',times.trail || '—',times.speed || '—'].map(value=>'<td>'+html(value)+'</td>').join('')+'</tr>';
     }).join('');
+    const noticesHtml = walkNotices(filtered,calculatedTimes).map(n=>'<p class="walk-notice">'+html(n.text)+'</p>').join('');
 
     const htmlContent =
       '<!DOCTYPE html>' +
@@ -1546,6 +1500,7 @@ Plak je data hieronder:`);
       'th { background-color: #f2f2f2; font-weight: bold; }' +
       '.class-header { background-color: #e3f2fd; font-weight: bold; }' +
       '.break-row { background-color: #fff3e0; font-weight: bold; } .walk-row { background-color: #edf5f5; font-weight: bold; }' +
+      '.walk-notice { border:2px solid #102754; padding:12px; font-weight:bold; break-inside:avoid; }' +
       '.dressuur { color: #1976d2; }' +
       '.trail { color: #388e3c; }' +
       '@media print { body { margin: 0; } }' +
@@ -1555,15 +1510,8 @@ Plak je data hieronder:`);
       '<h1>Startlijst ' + html(wedstrijdNaam || 'Wedstrijd') + '</h1>' +
       '<p>Gegenereerd op: ' + new Date().toLocaleString() + '</p>' +
       '<p>' + COMPONENTS.filter(c => enabledComponents.includes(c.key)).map(c => `${c.label}: ${summaryStart(c.key)} / ${timingConfig[`${c.key}Interval`]} min`).join(' | ') + '</p>' +
-      '<table>' +
-      '<tr>' +
-      '<th>#</th>' +
-      '<th>Klasse</th>' +
-      '<th>Dressuur</th>' +
-      '<th>Stijltrail</th><th>Speedtrail</th>' +
-      '<th>Startnr</th>' +
-      '<th>Ruiter</th>' +
-      '<th>Paard</th>' +
+      (noticesHtml ? '<section><h2>Traillopen — informatie</h2>'+noticesHtml+'</section>' : '') +
+      '<table><tr>' + VISUAL_COLUMNS.map(label=>'<th>'+label+'</th>').join('') +
       '</tr>' +
       printRowsHtml +
       '</table>' +
@@ -1955,6 +1903,10 @@ Plak je data hieronder:`);
             </div>
           </div>
 
+          {walkNotices(filtered,calculatedTimesForView).length > 0 && <section className="sl-walk-notices" aria-label="Traillopen informatie">
+            <h2>Traillopen — informatie</h2>
+            {walkNotices(filtered,calculatedTimesForView).map(n=><p key={n.id}>{n.text}</p>)}
+          </section>}
           {/* Eenvoudige bewerkingstabel - alle deelnemers op volgorde */}
           <div className={cardClass}>
             <div className="px-6 py-4 border-b border-gray-200 bg-gray-50/60 rounded-t-xl">
@@ -1984,13 +1936,14 @@ Plak je data hieronder:`);
                 <thead className="bg-gray-50 sticky top-0 z-20">
                   <tr>
                     <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">#</th>
-                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Klasse</th>
-                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Rubriek</th>
-                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Dressuur</th>
-                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Stijltrail</th><th className="px-4 py-3">Speedtrail</th>
                     <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Startnr</th>
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Klasse</th>
                     <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Ruiter</th>
                     <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Paard</th>
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Dressuur</th>
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Stijltrail</th>
+                    <th className="px-4 py-3">Speedtrail</th>
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Rubriek</th>
                     <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Acties</th>
                   </tr>
                 </thead>
@@ -2081,6 +2034,13 @@ Plak je data hieronder:`);
                             </td>
                             <td className="px-4 py-4">
                               {isPlanningBlock(row) ? (
+                                <span className="text-gray-400">—</span>
+                              ) : (
+                                <span className="text-sm font-mono text-gray-700">{row.startnummer || '—'}</span>
+                              )}
+                            </td>
+                            <td className="px-4 py-4">
+                              {isPlanningBlock(row) ? (
                                 <span className="px-2 py-1 bg-yellow-100 text-yellow-800 rounded text-xs font-medium">
                                   {blockTitle(row)} · {blockClasses(row)}
                                 </span>
@@ -2088,41 +2048,6 @@ Plak je data hieronder:`);
                                 <span className="px-2 py-1 text-xs font-medium rounded bg-slate-100 text-slate-800">
                                   {normalizeKlasse(row.klasse) || 'Geen klasse'}
                                 </span>
-                              )}
-                            </td>
-                            <td className="px-4 py-4">
-                              {isPlanningBlock(row) ? (
-                                <span className="text-gray-400">—</span>
-                              ) : (
-                                <span className="text-sm text-gray-700">{row.rubriek || 'Algemeen'}</span>
-                              )}
-                            </td>
-                            <td className="px-4 py-4">
-                              <div className="text-sm font-mono text-blue-600">
-                                {isPlanningBlock(row)
-                                  ? formatBreakWindow(times.dressuur, times.dressuurEnd)
-                                  : (times.dressuur || '--:--')}
-                              </div>
-                            </td>
-                            <td className="px-4 py-4">
-                              <div className="text-sm font-mono text-green-600">
-                                {isPlanningBlock(row)
-                                  ? formatBreakWindow(times.trail, times.trailEnd)
-                                  : (times.trail || '--:--')}
-                              </div>
-                            </td>
-                            <td className="px-4 py-4">
-                              <div className="text-sm font-mono text-purple-600">
-                                {isPlanningBlock(row)
-                                  ? formatBreakWindow(times.speed, times.speedEnd)
-                                  : (times.speed || '--:--')}
-                              </div>
-                            </td>
-                            <td className="px-4 py-4">
-                              {isPlanningBlock(row) ? (
-                                <span className="text-gray-400">—</span>
-                              ) : (
-                                <span className="text-sm font-mono text-gray-700">{row.startnummer || '—'}</span>
                               )}
                             </td>
                             <td className="px-4 py-4">
@@ -2171,6 +2096,34 @@ Plak je data hieronder:`);
                                 </div>
                               ) : (
                                 <span className="text-sm text-gray-800">{row.paard || '—'}</span>
+                              )}
+                            </td>
+                            <td className="px-4 py-4">
+                              <div className="text-sm font-mono text-blue-600">
+                                {isPlanningBlock(row)
+                                  ? formatBreakWindow(times.dressuur, times.dressuurEnd)
+                                  : (times.dressuur || '--:--')}
+                              </div>
+                            </td>
+                            <td className="px-4 py-4">
+                              <div className="text-sm font-mono text-green-600">
+                                {isPlanningBlock(row)
+                                  ? formatBreakWindow(times.trail, times.trailEnd)
+                                  : (times.trail || '--:--')}
+                              </div>
+                            </td>
+                            <td className="px-4 py-4">
+                              <div className="text-sm font-mono text-purple-600">
+                                {isPlanningBlock(row)
+                                  ? formatBreakWindow(times.speed, times.speedEnd)
+                                  : (times.speed || '--:--')}
+                              </div>
+                            </td>
+                            <td className="px-4 py-4">
+                              {isPlanningBlock(row) ? (
+                                <span className="text-gray-400">—</span>
+                              ) : (
+                                <span className="text-sm text-gray-700">{row.rubriek || 'Algemeen'}</span>
                               )}
                             </td>
                             <td className="px-4 py-4">

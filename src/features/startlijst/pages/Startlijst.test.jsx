@@ -201,9 +201,9 @@ it('prints distinguishable blocks, all three times and continuous participant nu
   await act(async () => printButton.click());
   const html = write.mock.calls[0][0];
   expect(html).toContain('<th>Speedtrail</th>');
-  expect(html).toContain('Traillopen: Verkennen (WE0, WE4)');
-  expect(html).toContain('10:07–10:17');
-  expect(html).toContain('<td>2</td><td>WE4</td>');
+  expect(html).toContain('Traillopen: 10:07 – 10:17 (WE0, WE4) — Verkennen');
+  expect(html.indexOf('walk-notice\">')).toBeLessThan(html.indexOf('<table>'));
+  expect(html).toContain('<td>002</td><td>WE4</td><td>Ruiter B</td><td>Paard B</td>');
 });
 
 it('saves fixed walks, combined mode and class exceptions, reloads without local storage, and retains times when filtering',async()=>{
@@ -243,5 +243,5 @@ it('prints the fixed window once as a block and individual times for consecutive
  db.entries=db.entries.map(r=>({...r,klasse:'WE2'}));db.config={trailStart:'13:00',trailInterval:6,speedInterval:3,trailMode:'combined',pauses:[{id:'w',type:'walk',duration:20,startMode:'fixed',fixedStart:'12:30',components:['trail','speed'],position:0}]};
  const write=vi.fn();vi.spyOn(window,'open').mockReturnValue({document:{write,close:vi.fn()}});
  await mount();await act(async()=>[...container.querySelectorAll('button')].find(el=>/Volledig overzicht/i.test(el.textContent)).click());
- const html=write.mock.calls[0][0];expect(html.match(/Traillopen:/g)).toHaveLength(1);expect(html).toContain('12:30–12:50');expect(html).toContain('13:09');expect(html).toContain('13:15');
+ const html=write.mock.calls[0][0];expect(html.match(/Traillopen:/g)).toHaveLength(1);expect(html).toContain('Traillopen: 12:30 – 12:50 (alle klassen)');expect(html).toContain('13:09');expect(html).toContain('13:15');
 });
