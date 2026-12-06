@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Startlijst from './Startlijst';
 
 const db = vi.hoisted(() => ({ entries: [], config: {}, rpc: vi.fn() }));
-vi.mock('@/features/inschrijven/pages/hooks/useWedstrijden', () => ({ useWedstrijden: () => ({ items: [{ id: 'w', naam: 'Testwedstrijd' }], loading: false }) }));
+vi.mock('@/features/inschrijven/pages/hooks/useWedstrijden', () => ({ useWedstrijden: () => ({ items: [{ id: 'w', naam: 'Testwedstrijd', datum: '2027-01-09' }], loading: false }) }));
 vi.mock('@/features/wedstrijden/context/WedstrijdContext', () => ({ useWedstrijdContext: () => ({ selectedWedstrijdId: 'w' }) }));
 vi.mock('@/lib/supabaseClient', () => ({ supabase: {
   rpc: (...args) => db.rpc(...args),
@@ -244,4 +244,40 @@ it('prints the fixed window once as a block and individual times for consecutive
  const write=vi.fn();vi.spyOn(window,'open').mockReturnValue({document:{write,close:vi.fn()}});
  await mount();await act(async()=>[...container.querySelectorAll('button')].find(el=>/Volledig overzicht/i.test(el.textContent)).click());
  const html=write.mock.calls[0][0];expect(html.match(/Traillopen:/g)).toHaveLength(1);expect(html).toContain('Traillopen: 12:30 – 12:50 (alle klassen)');expect(html).toContain('13:09');expect(html).toContain('13:15');
+});
+
+it('changes an early class start only after clicking its correction button and saves through the normal workflow',async()=>{
+ db.config={scheduleVersion:2,enabledComponents:['dressuur'],dressuurStart:'09:00',dressuurInterval:7,klasseStartTimes:{WE4:{dressuur:'09:00'}}};
+ await mount();
+ const alert=container.querySelector('[role="alert"]');
+ expect(alert.textContent).toContain('ingesteld 09:00, eerst mogelijke start 09:07');
+ expect(alert.querySelectorAll('li')).toHaveLength(1);
+ expect(db.config.klasseStartTimes.WE4.dressuur).toBe('09:00');expect(db.rpc).not.toHaveBeenCalled();
+ await act(async()=>alert.querySelector('button').click());
+ expect(container.querySelector('[role="alert"]')).toBeNull();
+ expect(container.querySelector('tbody').textContent).toContain('09:07');
+ expect(db.config.klasseStartTimes.WE4.dressuur).toBe('09:00');expect(db.rpc).not.toHaveBeenCalled();
+ await act(async()=>button('Opslaan').click());
+ expect(db.rpc).toHaveBeenCalledWith('save_startlijst',expect.objectContaining({p_config:expect.objectContaining({klasseStartTimes:{WE4:{dressuur:'09:07'}}})}));
+ await act(async()=>root.unmount());localStorage.clear();await mount();
+ expect(container.querySelector('[role="alert"]')).toBeNull();expect(container.querySelector('tbody').textContent).toContain('09:07');
+});
+
+it('shows automatically resolved planning shifts as information rather than an overlap alert',async()=>{
+ db.config={enabledComponents:['trail'],trailStart:'13:00',trailInterval:6,pauses:[{id:'fixed',type:'walk',startMode:'fixed',fixedStart:'13:03',duration:10,components:['trail'],position:0}]};
+ await mount();
+ expect(container.querySelector('[role="alert"]')).toBeNull();
+ expect(container.querySelector('.sl-planning-information').textContent).toContain('13:00 verschoven naar 13:13');
+});
+
+it('prints Dutch dates and assigned numbers without duplicate block labels or headings',async()=>{
+ db.entries[0].startnummer=72;db.entries[1].startnummer=105;
+ db.config={trailStart:'13:00',pauses:[{id:'walk',type:'walk',label:'Traillopen',startMode:'fixed',fixedStart:'12:30',duration:20,components:['trail'],position:0},{id:'pause',type:'break',label:'Pauze',duration:10,components:['trail'],position:1}]};
+ const write=vi.fn();vi.spyOn(window,'open').mockReturnValue({document:{write,close:vi.fn()}});
+ await mount();await act(async()=>button('Volledig overzicht').click());
+ const html=write.mock.calls[0][0];
+ expect(html).toContain('Datum: 09-01-2027');expect(html).not.toContain('2027-01-09');
+ expect(html).toContain('<td>072</td>');expect(html).toContain('<td>105</td>');
+ expect(html.match(/Traillopen:/g)).toHaveLength(1);expect(html).not.toContain('Traillopen — informatie');expect(html).not.toContain('Planningsblok');expect(html).not.toContain('Pauze: Pauze');
+ expect(html).toContain('Traillopen: 12:30 – 12:50 (alle klassen)');
 });

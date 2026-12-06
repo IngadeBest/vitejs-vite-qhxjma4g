@@ -44,7 +44,9 @@ it('generates a real PDF containing both block types, classes and Speedtrail', a
   expect(data).toContain('Traillopen:');
   expect(data).toContain('WE2, WE3');
   expect(data).toContain('Koffie');
-  expect(data).toContain('Planningsblok');
+  expect(data).toContain('Pauze:');
+  expect(data).not.toContain('Planningsblok');
+  expect(data).not.toContain('informatie');
   expect(data).toContain('11:08');
 });
 
@@ -61,7 +63,9 @@ it('renders independent times and labeled blocks in image export', async () => {
   expect(labels).toContain('Traillopen: 10:06 – 10:16 (WE2, WE3) — Parcours verkennen');
   const headers=['Startnummer','Klasse','Ruiter','Paard','Dressuur','Stijltrail','Speedtrail'];
   expect(labels.filter(label=>headers.includes(label))).toEqual(headers);
-  expect(labels.indexOf('Traillopen — informatie')).toBeLessThan(labels.indexOf('Startnummer'));
+  expect(labels).not.toContain('Traillopen — informatie');
+  expect(labels.indexOf('Traillopen: 10:06 – 10:16 (WE2, WE3) — Parcours verkennen')).toBeGreaterThan(-1);
+  expect(labels.indexOf('Traillopen: 10:06 – 10:16 (WE2, WE3) — Parcours verkennen')).toBeLessThan(labels.indexOf('Startnummer'));
   expect(labels).toContain('11:08');
 });
 
@@ -81,4 +85,28 @@ it('uses fixed windows and consecutive pair times consistently in CSV, Excel, PD
  vi.spyOn(HTMLCanvasElement.prototype,'getContext').mockReturnValue(ctx);vi.spyOn(HTMLCanvasElement.prototype,'toBlob').mockImplementation(cb=>cb(new Blob(['image'])));
  await exportToImage(filtered,{},full);const labels=ctx.fillText.mock.calls.map(args=>args[0]);
  expect(labels).toContain('Traillopen: 12:30 – 12:50 (WE2) — Vooraf verkennen');expect(labels).toContain('13:09');expect(labels).toContain('13:15');expect(labels.filter(t=>String(t).startsWith('Traillopen:'))).toHaveLength(1);
+});
+
+it('retains assigned numbers in every data/image/PDF export and uses Dutch dates and single planning labels',async()=>{
+ const entries=[{...rows[0],startnummer:72},{...rows[3],startnummer:'0105'}];
+ const planned=[{id:'walk',type:'walk',label:'Traillopen: Traillopen',classes:[],duration:20},{id:'pause',type:'break',label:'Pauze: Pauze',duration:10},...entries];
+ const times={walk:{trail:'12:30',trailEnd:'12:50'},pause:{trail:'14:45',trailEnd:'14:55'}};
+ const before=JSON.stringify(planned);
+ expect(exportRows(planned,times).map(r=>r.Startnummer)).toEqual(['','','072','0105']);
+ const csv=exportCSV(planned,times);expect(csv).toContain('"072"');expect(csv).toContain('"0105"');expect(csv).not.toContain('Pauze: Pauze');
+ let blob;vi.spyOn(URL,'createObjectURL').mockImplementation(value=>{blob=value;return 'blob:numbers';});vi.spyOn(URL,'revokeObjectURL').mockImplementation(()=>{});vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{});
+ await exportToExcel(planned,{},times);
+ const workbook=XLSX.read(await blob.arrayBuffer());const records=XLSX.utils.sheet_to_json(workbook.Sheets.Startlijst);
+ expect(records.find(r=>r.Ruiter==='Ruiter A').Startnummer).toBe('072');expect(records.find(r=>r.Ruiter==='Ruiter B').Startnummer).toBe('0105');
+ const pdf=await generateSimplePDF('Nummers',planned,times,{datum:'2027-01-09'});const text=new TextDecoder('latin1').decode(await pdf.arrayBuffer());
+ expect(text).toContain('(072)');expect(text).toContain('(0105)');expect(text).toContain('09-01-2027');expect(text).not.toContain('2027-01-09');
+ expect(text.match(/Traillopen:/g)).toHaveLength(1);expect(text.match(/Pauze:/g)).toHaveLength(1);expect(text).not.toContain('Planningsblok');expect(text).not.toContain('informatie');
+ const ctx={scale:vi.fn(),fillRect:vi.fn(),fillText:vi.fn(),beginPath:vi.fn(),moveTo:vi.fn(),lineTo:vi.fn(),stroke:vi.fn(),createLinearGradient:()=>({addColorStop:vi.fn()})};
+ vi.spyOn(HTMLCanvasElement.prototype,'getContext').mockReturnValue(ctx);vi.spyOn(HTMLCanvasElement.prototype,'toBlob').mockImplementation(cb=>cb(new Blob(['image'])));
+ await exportToImage(planned,{datum:'2027-01-09'},times);
+ const labels=ctx.fillText.mock.calls.map(args=>args[0]);
+ expect(labels).toContain('072');expect(labels).toContain('0105');expect(labels).toContain('Wedstrijd | 09-01-2027');
+ expect(labels.filter(x=>x.startsWith('Traillopen'))).toEqual(['Traillopen: 12:30 – 12:50 (alle klassen)']);
+ expect(labels.filter(x=>x.startsWith('Pauze'))).toEqual(['Pauze: 14:45 – 14:55 (alle klassen)']);
+ expect(JSON.stringify(planned)).toBe(before);
 });

@@ -1,10 +1,17 @@
+import { scheduleDiagnostics } from './scheduleDiagnostics';
 import { getClass, normalizeClass } from '../../rules/weh/classes';
 
 export const COMPONENTS = [{ key: 'dressuur', label: 'Dressuur' }, { key: 'trail', label: 'Stijltrail' }, { key: 'speed', label: 'Speedtrail' }];
 export const isPlanningBlock = row => ['break', 'walk'].includes(row.type);
 export const blockTitle = row => row.type === 'walk' ? 'Traillopen' : 'Pauze';
 export const blockClasses = row => row.classes?.length ? row.classes.join(', ') : 'Alle klassen';
-export const blockDescription = row => `${blockTitle(row)}: ${row.label || blockTitle(row)} (${blockClasses(row)})`;
+export function blockLabel(row) {
+  const title = blockTitle(row);
+  let label = String(row.label || '').trim();
+  while (label.toLowerCase().startsWith(`${title.toLowerCase()}:`)) label = label.slice(title.length + 1).trim();
+  return label.toLowerCase() === title.toLowerCase() ? '' : label;
+}
+export const blockDescription = row => `${blockTitle(row)}${blockLabel(row) ? `: ${blockLabel(row)}` : ''} (${blockClasses(row)})`;
 const classKey = value => normalizeClass(value) || String(value || '').trim().toLowerCase();
 const classSettings = (settings, klasse) => Object.entries(settings || {}).find(([key]) => classKey(key) === classKey(klasse))?.[1] || {};
 const minutes = value => /^([01]\d|2[0-3]):[0-5]\d$/.test(value || '') ? Number(value.slice(0, 2)) * 60 + Number(value.slice(3)) : null;
@@ -45,7 +52,7 @@ export function blockMatchesClass(row, klasse) {
 }
 function calculateLegacySchedule(rows, rawConfig) {
   const config = normalizeSchedule(rawConfig);
-  const times = {}, warnings = [], slots = [];
+  const times = {}, warnings = [], information = [], classStarts = [], slots = [];
   const current = Object.fromEntries(COMPONENTS.map(({ key }) => [key, minutes(config[`${key}Start`])]));
   const pending = Object.fromEntries(COMPONENTS.map(({ key }) => [key, 0]));
   const lastClass = {};
@@ -81,7 +88,7 @@ function calculateLegacySchedule(rows, rawConfig) {
         // Preserve the existing leading-pause behavior for legacy lists.
         const leadingLegacyPause = !seen[key].size && index > 0 && current[key] != null && !config.scheduleVersion && !pending[key];
         if (override != null && !leadingLegacyPause) {
-          if (current[key] != null && seen[key].size && override + pending[key] < current[key]) warnings.push(`${label}: klasse ${row.klasse} begint vóór het einde van het vorige blok.`);
+          classStarts.push({ row, key, requested: override, pending: pending[key], earliest: seen[key].size ? current[key] : null, before: slots.length });
           current[key] = override + pending[key];
         }
         seen[key].add(klass);
@@ -95,12 +102,7 @@ function calculateLegacySchedule(rows, rawConfig) {
       current[key] = end;
     }
   });
-  for (let i = 0; i < slots.length; i++) for (let j = i + 1; j < slots.length; j++) {
-    const a = slots[i], b = slots[j];
-    const same = a.row.id === b.row.id || (a.row.ruiter && a.row.paard && a.row.ruiter.trim().toLowerCase() === b.row.ruiter?.trim().toLowerCase() && a.row.paard.trim().toLowerCase() === b.row.paard?.trim().toLowerCase());
-    if (same && a.start < b.end && b.start < a.end) warnings.push(`Overlap voor ${a.row.ruiter || 'deelnemer'} / ${a.row.paard || 'paard'}: ${a.label} ${clock(a.start)}–${clock(a.end)} en ${b.label} ${clock(b.start)}–${clock(b.end)}.`);
-  }
-  return { times, warnings: [...new Set(warnings)] };
+  return { times, ...scheduleDiagnostics(slots, classStarts, warnings, information) };
 }
 export function validateSchedule(rows, rawConfig) {
   const config = normalizeSchedule(rawConfig);
@@ -137,7 +139,7 @@ export function calculateSchedule(rows, rawConfig) {
   return calculateAdvancedSchedule(rows, config);
 }
 function calculateAdvancedSchedule(rows, config) {
-  const times = {}, warnings = [], slots = [], reservations = [];
+  const times = {}, warnings = [], information = [], classStarts = [], slots = [], reservations = [];
   const current = Object.fromEntries(COMPONENTS.map(({key}) => [key, minutes(config[`${key}Start`])]));
   const pending = {dressuur:0,trail:0,speed:0}, floor = {dressuur:null,trail:null,speed:null};
   const seen = Object.fromEntries(COMPONENTS.map(({key}) => [key,new Set()]));
@@ -178,7 +180,7 @@ function calculateAdvancedSchedule(rows, config) {
       if(next===candidate)break;
       candidate=next;
     }
-    if(candidate!==start)warnings.push(`${isPlanningBlock(row)?blockDescription(row):`${row.ruiter||'Deelnemer'} / ${row.paard||''}`}: geplande start ${clock(start)} verschoven naar ${clock(candidate)} vanwege een planningsblok.`);
+    if(candidate!==start)information.push(`${isPlanningBlock(row)?blockDescription(row):`${row.ruiter||'Deelnemer'} / ${row.paard||''}`}: geplande start ${clock(start)} verschoven naar ${clock(candidate)} vanwege een planningsblok.`);
     return candidate;
   };
   const nextEntry=index=>rows.slice(index+1).find(r=>!isPlanningBlock(r)&&components(r).some(key=>key==='trail'||key==='speed'));
@@ -188,8 +190,9 @@ function calculateAdvancedSchedule(rows, config) {
       const override=minutes(classSettings(config.klasseStartTimes,row.klasse)[key]);
       if(override!=null){
         const planned=override+pending[key];
-        if(current[key]!=null&&used.has(key)&&planned<current[key])warnings.push(`${COMPONENTS.find(c=>c.key===key).label}: klasse ${row.klasse} begint vóór het einde van het vorige blok.`);
+        classStarts.push({ row, key, requested: override, pending: pending[key], earliest: used.has(key) ? current[key] : null, before: slots.length });
         current[key]=Math.max(planned,floor[key]??planned);
+        if (current[key] > planned) information.push(`${COMPONENTS.find(c => c.key === key).label}: klasse ${row.klasse}, geplande start ${clock(planned)} verschoven naar ${clock(current[key])} vanwege een planningsblok.`);
       }
       seen[key].add(klass);
     }
@@ -239,9 +242,9 @@ function calculateAdvancedSchedule(rows, config) {
       const klass=classKey(row.klasse),override=!seen.trail.has(klass)?minutes(classSettings(config.klasseStartTimes,row.klasse).trail):null;
       let start=override==null?current.trail:override+jointPending;
       const earliest=Math.max(used.has('trail')?current.trail??0:0,used.has('speed')?current.speed??0:0,floor.trail??0,floor.speed??0);
-      if(start!=null&&start<earliest){warnings.push(`Gecombineerde trail: start van klasse ${row.klasse} verschoven naar ${clock(earliest)} om het vorige blok af te ronden.`);start=earliest;}
+      if(start!=null&&start<earliest){information.push(`Gecombineerde trail: start van klasse ${row.klasse} verschoven naar ${clock(earliest)} om het vorige blok af te ronden.`);start=earliest;}
       if(!seen.speed.has(klass)&&minutes(classSettings(config.klasseStartTimes,row.klasse).speed)!=null)
-        warnings.push(`${row.klasse}: de opgeslagen handmatige Speedtrailstart wordt niet gebruikt; Speedtrail volgt automatisch op Stijltrail.`);
+        information.push(`${row.klasse}: de opgeslagen handmatige Speedtrailstart wordt niet gebruikt; Speedtrail volgt automatisch op Stijltrail.`);
       start=reserve(start,[{key:'trail',offset:0,duration:config.trailInterval},{key:'speed',offset:config.trailInterval,duration:config.speedInterval}],row);
       if(start!=null){slot(row,'trail',start);slot(row,'speed',start+config.trailInterval);current.trail=current.speed;}
       for(const key of ['trail','speed']){seen[key].add(klass);pending[key]=0;floor[key]=null;}
@@ -251,10 +254,5 @@ function calculateAdvancedSchedule(rows, config) {
       jointPending=0;previousCombined=false;
     }
   });
-  for(let i=0;i<slots.length;i++)for(let j=i+1;j<slots.length;j++){
-    const a=slots[i],b=slots[j];
-    const same=a.row.id===b.row.id||(a.row.ruiter&&a.row.paard&&a.row.ruiter.trim().toLowerCase()===b.row.ruiter?.trim().toLowerCase()&&a.row.paard.trim().toLowerCase()===b.row.paard?.trim().toLowerCase());
-    if(a.start<b.end&&b.start<a.end&&(same||a.key===b.key))warnings.push(`Overlap voor ${a.row.ruiter||'deelnemer'} / ${a.row.paard||'paard'}: ${a.label} ${clock(a.start)}–${clock(a.end)} en ${b.label} ${clock(b.start)}–${clock(b.end)}.`);
-  }
-  return {times,warnings:[...new Set(warnings)]};
+  return { times, ...scheduleDiagnostics(slots, classStarts, warnings, information, reservations) };
 }

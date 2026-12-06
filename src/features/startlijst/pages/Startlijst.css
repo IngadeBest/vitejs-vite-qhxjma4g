@@ -424,3 +424,6 @@
 .sl-walk-notices h2 { font-weight: 700; margin-bottom: .5rem; }
 .sl-walk-notices p { padding: .5rem 0; font-weight: 600; overflow-wrap: anywhere; }
 @media print { .sl-walk-notices { background: white; border-color: black; break-inside: avoid; } }
+.sl-planning-information { background: #edf5f5; color: #285f65; border: 1px solid #a9cbce; border-radius: .5rem; padding: 1rem; }
+.sl-planning-information li, .sl-overlap-warning li { margin-top: .5rem; }
+.sl-correct-start { display: block; margin-top: .4rem; padding: .35rem .65rem; border: 1px solid currentColor; border-radius: .3rem; font-weight: 600; }

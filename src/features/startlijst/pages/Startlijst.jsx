@@ -1,4 +1,4 @@
-import { planningNotice, walkNotices, VISUAL_COLUMNS, wrapNotice } from '../presentation';
+import { planningNotice, walkNotices, VISUAL_COLUMNS, wrapNotice, dutchDate, dutchTimestamp } from '../presentation';
 import { readPlanningBackup, writePlanningBackup } from '../planningBackup';
 import { backupEntries } from '../backupEntries';
 import { CLASSES, getClass, normalizeClass } from "@/rules/weh/classes";
@@ -207,7 +207,7 @@ export async function generateSimplePDF(title, rows, calculatedTimes = {}, wedst
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
   const titelMetDatum = wedstrijdInfo.datum 
-    ? `Working Point \u2022 Startlijst \u2022 ${wedstrijdInfo.datum}`
+    ? `Working Point \u2022 Startlijst \u2022 ${dutchDate(wedstrijdInfo.datum)}`
     : "Working Point \u2022 Startlijst";
   doc.text(titelMetDatum, 40, 35);
   
@@ -224,7 +224,7 @@ export async function generateSimplePDF(title, rows, calculatedTimes = {}, wedst
   const infoStartY = 74;
   const infoData = [];
   if (wedstrijdInfo.datum) {
-    infoData.push(["Datum", wedstrijdInfo.datum]);
+    infoData.push(["Datum", dutchDate(wedstrijdInfo.datum)]);
   }
   if (wedstrijdInfo.klasse) {
     infoData.push(["Klasse", wedstrijdInfo.klasse]);
@@ -258,7 +258,7 @@ export async function generateSimplePDF(title, rows, calculatedTimes = {}, wedst
 
   const notices = walkNotices(rows, calculatedTimes);
   if (notices.length) {
-    autoTable(doc, {startY:tableStartY, head:[['Traillopen — informatie']],
+    autoTable(doc, {startY:tableStartY,
       body:notices.map(n=>[n.text]), theme:'grid', margin:{left:40,right:40},
       styles:{fontSize:10,cellPadding:8,lineWidth:0.6,lineColor:BORDER},
       headStyles:{fillColor:BLUE,textColor:255}, bodyStyles:{fillColor:[237,245,245],fontStyle:'bold'}});
@@ -266,8 +266,8 @@ export async function generateSimplePDF(title, rows, calculatedTimes = {}, wedst
   }
   const body = rows.filter(r=>r.type!=='walk').map(r => {
     const times=calculatedTimes[r.id] || {};
-    if(isPlanningBlock(r)) return [{content:`Planningsblok — ${planningNotice(r,times)}`,colSpan:7,styles:{fontStyle:'bold',fillColor:[255,243,224]}}];
-    return [r.startnummer || '', normalizeKlasse(r.klasse) || '',r.ruiter || '',r.paard || '',times.dressuur || '—',times.trail || '—',times.speed || '—'];
+    if(isPlanningBlock(r)) return [{content:`${planningNotice(r,times)}`,colSpan:7,styles:{fontStyle:'bold',fillColor:[255,243,224]}}];
+    return [formatStartnummer(r.startnummer), normalizeKlasse(r.klasse) || '',r.ruiter || '',r.paard || '',times.dressuur || '—',times.trail || '—',times.speed || '—'];
   });
 
   autoTable(doc, {
@@ -298,7 +298,7 @@ export async function generateSimplePDF(title, rows, calculatedTimes = {}, wedst
 export function exportRows(rows, times) {
   let number = 0;
   return rows.map(row => ({
-    Startnummer: isPlanningBlock(row) ? '' : row.startnummer || '',
+    Startnummer: isPlanningBlock(row) ? '' : formatStartnummer(row.startnummer),
     Klasse: isPlanningBlock(row) ? blockClasses(row) : normalizeKlasse(row.klasse),
     Ruiter: isPlanningBlock(row) ? blockDescription(row) : row.ruiter || '',
     Paard: isPlanningBlock(row) ? `${row.duration} minuten` : row.paard || '',
@@ -372,7 +372,7 @@ export async function exportToImage(rows, meta = {}, calculatedTimes = {}) {
     if (isPlanningBlock(r)) {
       const times = calculatedTimes[r.id || idx] || {};
       entries.push({
-        kind: 'break', blockType: r.type, noticeLines: wrapNotice(`Planningsblok — ${planningNotice(r, times)}`),
+        kind: 'break', blockType: r.type, noticeLines: wrapNotice(`${planningNotice(r, times)}`),
         nr: '—',
         klasse: blockClasses(r),
         dressuur: formatBreakWindow(times.dressuur, times.dressuurEnd),
@@ -401,7 +401,7 @@ export async function exportToImage(rows, meta = {}, calculatedTimes = {}) {
       dressuur: times.dressuur || '--:--',
       trail: times.trail || '--:--',
       speed: times.speed || '—',
-      startnummer: r.startnummer || '',
+      startnummer: formatStartnummer(r.startnummer),
       ruiter: r.ruiter || '',
       paard: r.paard || '',
     });
@@ -414,7 +414,7 @@ export async function exportToImage(rows, meta = {}, calculatedTimes = {}) {
   const rowH = 34;
   const footerH = 44;
   const noticeLines = walkNotices(rows, calculatedTimes).flatMap(n=>wrapNotice(n.text));
-  const noticeH = noticeLines.length ? 44 + noticeLines.length * 24 : 0;
+  const noticeH = noticeLines.length ? 24 + noticeLines.length * 24 : 0;
   const entryHeight = row => row.kind === 'break' ? row.noticeLines.length * 22 + 14 : rowH;
   const height = headerH + noticeH + tableHeadH + (entries.length ? entries.reduce((sum,row)=>sum+entryHeight(row),0) : rowH) + footerH;
 
@@ -439,7 +439,7 @@ export async function exportToImage(rows, meta = {}, calculatedTimes = {}) {
   ctx.font = '700 34px Arial';
   ctx.fillText('Working Point - Startlijst', padding, 46);
   ctx.font = '500 19px Arial';
-  ctx.fillText(`${wedstrijdNaam} | ${datum}`, padding, 76);
+  ctx.fillText(`${wedstrijdNaam} | ${dutchDate(meta.datum || new Date())}`, padding, 76);
   ctx.font = '500 16px Arial';
   ctx.fillText(`Klasse: ${klasse} | Rubriek: ${rubriek}`, padding, 100);
 
@@ -455,8 +455,8 @@ export async function exportToImage(rows, meta = {}, calculatedTimes = {}) {
   let y=headerH;
   if(noticeLines.length) {
     ctx.fillStyle='#edf5f5';ctx.fillRect(padding,y+8,width-padding*2,noticeH-16);
-    ctx.fillStyle='#102754';ctx.font='700 18px Arial';ctx.fillText('Traillopen — informatie',padding+12,y+30);
-    ctx.font='600 16px Arial';noticeLines.forEach((line,i)=>ctx.fillText(line,padding+12,y+54+i*24,width-padding*2-24));
+    ctx.fillStyle='#102754';
+    ctx.font='600 16px Arial';noticeLines.forEach((line,i)=>ctx.fillText(line,padding+12,y+30+i*24,width-padding*2-24));
     y+=noticeH;
   }
   ctx.fillStyle = '#f3f6fb';
@@ -511,7 +511,7 @@ export async function exportToImage(rows, meta = {}, calculatedTimes = {}) {
 
   ctx.fillStyle = '#6b7280';
   ctx.font = '500 12px Arial';
-  ctx.fillText(`Gegenereerd op ${new Date().toLocaleString('nl-NL')}`, padding, height - 14);
+  ctx.fillText(`Gegenereerd op ${dutchTimestamp()}`, padding, height - 14);
 
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
   if (!blob) throw new Error('Afbeelding kon niet worden aangemaakt');
@@ -1483,8 +1483,8 @@ Plak je data hieronder:`);
     const calculatedTimes = calculatedTimesForView;
     const printRowsHtml = filtered.filter(row=>row.type!=='walk').map(row => {
       const times=calculatedTimes[row.id] || {};
-      if(isPlanningBlock(row))return '<tr class="break-row"><td colspan="7">Planningsblok — '+html(planningNotice(row,times))+'</td></tr>';
-      return '<tr>'+[row.startnummer || '',normalizeKlasse(row.klasse) || '',row.ruiter || '',row.paard || '',times.dressuur || '—',times.trail || '—',times.speed || '—'].map(value=>'<td>'+html(value)+'</td>').join('')+'</tr>';
+      if(isPlanningBlock(row))return '<tr class="break-row"><td colspan="7">'+html(planningNotice(row,times))+'</td></tr>';
+      return '<tr>'+[formatStartnummer(row.startnummer),normalizeKlasse(row.klasse) || '',row.ruiter || '',row.paard || '',times.dressuur || '—',times.trail || '—',times.speed || '—'].map(value=>'<td>'+html(value)+'</td>').join('')+'</tr>';
     }).join('');
     const noticesHtml = walkNotices(filtered,calculatedTimes).map(n=>'<p class="walk-notice">'+html(n.text)+'</p>').join('');
 
@@ -1508,9 +1508,10 @@ Plak je data hieronder:`);
       '</head>' +
       '<body>' +
       '<h1>Startlijst ' + html(wedstrijdNaam || 'Wedstrijd') + '</h1>' +
-      '<p>Gegenereerd op: ' + new Date().toLocaleString() + '</p>' +
+      (wedstrijdDatum ? '<p>Datum: '+html(dutchDate(wedstrijdDatum))+'</p>' : '') +
+      '<p>Gegenereerd op: ' + dutchTimestamp() + '</p>' +
       '<p>' + COMPONENTS.filter(c => enabledComponents.includes(c.key)).map(c => `${c.label}: ${summaryStart(c.key)} / ${timingConfig[`${c.key}Interval`]} min`).join(' | ') + '</p>' +
-      (noticesHtml ? '<section><h2>Traillopen — informatie</h2>'+noticesHtml+'</section>' : '') +
+      (noticesHtml ? '<section>'+noticesHtml+'</section>' : '') +
       '<table><tr>' + VISUAL_COLUMNS.map(label=>'<th>'+label+'</th>').join('') +
       '</tr>' +
       printRowsHtml +
@@ -1809,9 +1810,29 @@ Plak je data hieronder:`);
           </div>
         </div>
 
-          {schedule.warnings.length > 0 && <div role="alert" className="sl-overlap-warning">
-            <strong>Let op: overlappende starttijden</strong><p>Controleer deze planning; de controle gebruikt het startinterval als tijdsduur.</p>
-            <ul>{schedule.warnings.map(w => <li key={w}>{w}</li>)}</ul>
+          {schedule.conflicts.length > 0 && <div role="alert" className="sl-overlap-warning">
+            <strong>Controleer de planning</strong><p>De controle gebruikt het startinterval als tijdsduur.</p>
+            <ul>{schedule.conflicts.map(conflict => <li key={conflict.id}>
+              {conflict.message}
+              {conflict.corrections?.length > 0 && <button type="button" className="sl-correct-start"
+                onClick={() => {
+                  setKlasseStartTimes(prev => {
+                    const next = { ...prev };
+                    for (const correction of conflict.corrections) {
+                      const key = Object.keys(prev).find(k => (normalizeClass(k) || k) === (normalizeClass(correction.klasse) || correction.klasse)) || correction.klasse;
+                      next[key] = { ...next[key], [correction.component]: correction.value };
+                    }
+                    return next;
+                  });
+                  setDbMessage('Klassestarttijd aangepast. Klik op Opslaan om de wijziging te bewaren.');
+                }}>
+                Corrigeer klassestart {conflict.klasse}: {conflict.corrections.map(c => `${COMPONENTS.find(x => x.key === c.component).label} ${c.value}`).join(', ')}
+              </button>}
+            </li>)}</ul>
+          </div>}
+          {schedule.information.length > 0 && <div role="status" className="sl-planning-information">
+            <strong>Informatie over de planning</strong>
+            <ul>{schedule.information.map(message => <li key={message}>{message}</li>)}</ul>
           </div>}
           {dbMessage && (
             <div className="mb-6">
@@ -1904,7 +1925,6 @@ Plak je data hieronder:`);
           </div>
 
           {walkNotices(filtered,calculatedTimesForView).length > 0 && <section className="sl-walk-notices" aria-label="Traillopen informatie">
-            <h2>Traillopen — informatie</h2>
             {walkNotices(filtered,calculatedTimesForView).map(n=><p key={n.id}>{n.text}</p>)}
           </section>}
           {/* Eenvoudige bewerkingstabel - alle deelnemers op volgorde */}

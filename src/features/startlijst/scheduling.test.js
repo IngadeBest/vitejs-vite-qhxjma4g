@@ -110,7 +110,7 @@ describe('fixed walk reservations and consecutive trail pairs',()=>{
   const rows=[entry('a'),fixed('w','13:03',20),entry('b')];
   const r=calculateSchedule(rows,{...config,trailStart:'13:00'});
   expect(r.times.a.trail).toBe('13:23');expect(r.times.b.trail).toBe('13:29');expect(r.times.w.trail).toBe('13:03');
-  expect(r.times.a.dressuur).toBe('09:00');expect(r.warnings.join(' ')).toContain('verschoven');
+  expect(r.times.a.dressuur).toBe('09:00');expect(r.information.join(' ')).toContain('verschoven');expect(r.warnings).toEqual([]);
   expect(calculateSchedule(rows.filter(r=>r.id!=='w'),{...config,trailStart:'13:00'}).times.a.trail).toBe('13:00');
  });
  it('handles multiple independent windows, edits and conflicting fixed blocks',()=>{
@@ -135,7 +135,7 @@ describe('fixed walk reservations and consecutive trail pairs',()=>{
   const r=calculateSchedule(rows,{...paired,classTrailModes:{WE3:'separate'},klasseStartTimes:{WE3:{trail:'14:00',speed:'14:30'},WE4:{trail:'15:00',speed:'16:00'}}});
   expect(r.times.a).toMatchObject({trail:'13:00',speed:'13:06'});expect(r.times.b).toMatchObject({trail:'14:00',speed:'14:30'});
   expect(r.times.c).toMatchObject({trail:'15:00',speed:'15:06'});expect(r.times.d).toMatchObject({trail:'15:09',speed:'15:15'});
-  expect(r.warnings.join(' ')).toContain('handmatige Speedtrailstart');
+  expect(r.information.join(' ')).toContain('handmatige Speedtrailstart');expect(r.warnings).toEqual([]);
   expect(calculateSchedule([entry('a')],{...paired,klasseStartTimes:{WE2:{trail:'10:00'}}}).times.a.trail).toBe('10:00');
  });
  it('reserves a shared pause once and keeps selected block times aligned',()=>{

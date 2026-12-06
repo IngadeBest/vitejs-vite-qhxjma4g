@@ -1,4 +1,4 @@
-import { COMPONENTS, blockTitle } from './scheduling';
+import { COMPONENTS, blockTitle, blockLabel } from './scheduling';
 
 // Presentation only: consume the complete schedule's times, never recalculate after filtering.
 export function planningNotice(row, times = {}) {
@@ -10,7 +10,7 @@ export function planningNotice(row, times = {}) {
   }
   const windows = [...groups].map(([window, labels]) => groups.size > 1 ? `${labels.join(' / ')}: ${window}` : window).join(' · ') || 'tijd nog niet ingesteld';
   const classes = row.classes?.length ? row.classes.join(', ') : 'alle klassen';
-  const description = row.label && row.label !== blockTitle(row) ? ` — ${row.label}` : '';
+  const description = blockLabel(row) ? ` — ${blockLabel(row)}` : '';
   return `${blockTitle(row)}: ${windows} (${classes})${description}`;
 }
 export function walkNotices(rows, times) {
@@ -26,3 +26,15 @@ export function wrapNotice(text, limit = 110) {
   if(line)lines.push(line);
   return lines;
 }
+
+export function dutchDate(value) {
+  if (!value) return '';
+  const iso = String(value).match(/^(\d{4})-(\d{2})-(\d{2})(?:T|$)/);
+  if (iso) return `${iso[3]}-${iso[2]}-${iso[1]}`;
+  // Preserve already formatted dates; do not guess ambiguous date strings.
+  if (!(value instanceof Date)) return String(value);
+  return value.toLocaleDateString('nl-NL', { timeZone: 'Europe/Amsterdam', day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+export const dutchTimestamp = (value = new Date()) => value.toLocaleString('nl-NL', {
+  timeZone: 'Europe/Amsterdam', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+});
