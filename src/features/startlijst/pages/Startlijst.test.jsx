@@ -109,3 +109,90 @@ it('shows a failed save without a success notification', async () => {
   expect(container.textContent).toContain('Geen beheerrechten');
   expect(container.textContent).not.toContain('deelnemers en instellingen opgeslagen');
 });
+
+const button = label => [...container.querySelectorAll('button')].find(el => el.textContent.trim() === label);
+async function change(input, value) {
+  await act(async () => {
+    const proto = input.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(input, value);
+    input.dispatchEvent(new Event(input.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+  });
+}
+
+it('keeps absolute times while searching and filtering classes', async () => {
+  db.config = { dressuurStart: '09:00', trailStart: '10:00', speedStart: '11:00', dressuurInterval: 7, trailInterval: 6, speedInterval: 3 };
+  await mount();
+  const search = [...container.querySelectorAll('input')].find(el => el.placeholder?.includes('ruiter/paard'));
+  await change(search, 'Ruiter B');
+  const row = container.querySelector('tbody tr[draggable]');
+  expect(row.textContent).toContain('09:07');
+  expect(row.textContent).toContain('10:06');
+  await change(search, '');
+  const select = [...container.querySelectorAll('select')].find(el => [...el.options].some(o => o.textContent === 'Alle klassen'));
+  await change(select, 'WE4');
+  expect(container.querySelector('tbody tr[draggable]').textContent).toContain('09:07');
+});
+
+it('creates, moves, edits, saves and reloads walks and independent intervals', async () => {
+  db.config = { dressuurStart: '09:00', trailStart: '10:00', speedStart: '11:00' };
+  db.rpc.mockImplementation(async (_name, { p_rows, p_config, p_scope }) => {
+    const saved = { ...p_config, rowOrder: p_rows.map(r => ({ id: r.id, type: r.type })),
+      pauses: p_rows.flatMap((r, position) => r.type !== 'entry' ? [{ ...r, position }] : []) };
+    db.config = { ...saved, startlijstScopes: { [p_scope]: saved } };
+    return { data: p_rows };
+  });
+  await mount();
+  await change(container.querySelector('[aria-label="Dressuur interval"]'), '7');
+  await change(container.querySelector('[aria-label="Stijltrail interval"]'), '6');
+  await change(container.querySelector('[aria-label="Speedtrail interval"]'), '3');
+  await act(async () => button('Traillopen toevoegen').click());
+  await change(container.querySelector('tbody [aria-label="Traillopen positie"]'), '2');
+  let rows = [...container.querySelectorAll('tbody tr[draggable]')];
+  expect(rows[1].textContent).toContain('Traillopen');
+  expect(rows[1].textContent).toContain('10:06–10:21');
+  expect(rows[2].textContent).toContain('09:07');
+  expect(rows[2].textContent).toContain('10:21');
+  await act(async () => button('Opslaan').click());
+  expect(db.rpc.mock.calls[0][1].p_config).toMatchObject({ dressuurInterval: 7, trailInterval: 6, speedInterval: 3 });
+  await act(async () => root.unmount()); await mount();
+  rows = [...container.querySelectorAll('tbody tr[draggable]')];
+  expect(rows[1].textContent).toContain('Traillopen');
+  expect(rows[2].textContent).toContain('10:21');
+  expect(container.querySelector('[aria-label="Speedtrail interval"]').value).toBe('3');
+  await act(async () => rows[1].querySelector('button[title="Verwijderen"]').click());
+  expect([...container.querySelectorAll('tbody tr[draggable]')][1].textContent).toContain('10:06');
+});
+
+it('drags a block, changes its components and preserves numbering', async () => {
+  db.config = { dressuurStart: '09:00', trailStart: '10:00', interval: 7, pauses: [{ id: 'p', type: 'walk', label: 'Traillopen', duration: 10, classes: ['WE0'], components: ['trail'], position: 0 }] };
+  await mount();
+  let rows = [...container.querySelectorAll('tbody tr[draggable]')];
+  const transfer = { setData: vi.fn() };
+  await act(async () => {
+    const start = new Event('dragstart', { bubbles: true }); Object.defineProperty(start, 'dataTransfer', { value: transfer }); rows[0].dispatchEvent(start);
+    const drop = new Event('drop', { bubbles: true }); Object.defineProperty(drop, 'dataTransfer', { value: transfer }); rows[1].dispatchEvent(drop);
+  });
+  rows = [...container.querySelectorAll('tbody tr[draggable]')];
+  expect(rows[0].textContent).toContain('Ruiter A');
+  expect(rows[0].textContent).toContain('10:00');
+  expect(rows[1].textContent).toContain('10:07–10:17');
+  const dressage = rows[1].querySelector('fieldset input[type=checkbox]');
+  await act(async () => dressage.click());
+  expect([...container.querySelectorAll('tbody tr[draggable]')][2].textContent).toContain('09:17');
+  expect([...container.querySelectorAll('tbody tr[draggable]')][2].textContent).toContain('002');
+});
+
+it('prints distinguishable blocks, all three times and continuous participant numbering', async () => {
+  db.config = { dressuurStart: '09:00', trailStart: '10:00', speedStart: '11:00', interval: 7,
+    pauses: [{ id: 'p', type: 'walk', label: 'Verkennen', duration: 10, classes: ['WE0', 'WE4'], components: ['trail'], position: 1 }] };
+  const write = vi.fn();
+  vi.spyOn(window, 'open').mockReturnValue({ document: { write, close: vi.fn() } });
+  await mount();
+  const printButton = [...container.querySelectorAll('button')].find(el => /Volledig overzicht/i.test(el.textContent));
+  await act(async () => printButton.click());
+  const html = write.mock.calls[0][0];
+  expect(html).toContain('<th>Speedtrail</th>');
+  expect(html).toContain('Traillopen: Verkennen (WE0, WE4)');
+  expect(html).toContain('10:07–10:17');
+  expect(html).toContain('<td>2</td><td>WE4</td>');
+});

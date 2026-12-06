@@ -38,3 +38,15 @@ describe('startlijst persistence', () => {
     await expect(saveStartlijst({ rpc: async () => ({ data: null }) }, 'w', [], {}, '')).rejects.toThrow('bevestigd');
   });
 });
+
+it('retains a legacy scoped interval after upgrading the global timeline', () => {
+  const config = { interval: 7, dressuurInterval: 7, trailInterval: 6, trailOmbouwtijd: 0,
+    startlijstScopes: { scope: { interval: 9, trailOmbouwtijd: 2 } } };
+  expect(configForScope(config, 'scope')).toMatchObject({ dressuurInterval: 9, trailInterval: 11 });
+});
+
+it('does not report success when an old RPC silently discards new interval fields', async () => {
+  const query = { select: () => query, eq: () => query, maybeSingle: async () => ({ data: { startlijst_config: { interval: 7 } } }) };
+  const client = { rpc: async () => ({ data: [] }), from: () => query };
+  await expect(saveStartlijst(client, 'w', [], { dressuurInterval: 7, trailInterval: 6, speedInterval: 3 }, '["",""]')).rejects.toThrow('startlijstmigratie');
+});

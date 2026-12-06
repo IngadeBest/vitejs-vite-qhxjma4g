@@ -389,3 +389,25 @@
     display: grid;
   }
 }
+
+.sl-timing-fields { display: flex; flex-wrap: wrap; gap: 1rem; }
+.sl-timing-fields fieldset { display: grid; gap: .4rem; border: 1px solid #d9e1ee; border-radius: .5rem; padding: .75rem; }
+.sl-timing-fields label { display: flex; align-items: center; gap: .4rem; }
+.sl-timing-fields input { border: 1px solid #cbd5e1; border-radius: .25rem; padding: .2rem; }
+.sl-timing-fields input[type=number] { width: 4.5rem; }
+.sl-block-options { min-width: 180px; font-size: .75rem; }
+.sl-block-options legend { font-weight: 600; }
+.sl-block-options label { display: inline-flex; gap: .25rem; margin: .25rem; align-items: center; }
+.sl-block-options input[type=number] { width: 3.5rem; border: 1px solid #cbd5e1; }
+.sl-walk-row, .sl-mobile-card.sl-walk-row { background: #edf5f5; }
+.sl-walk-button { background: #edf5f5; color: #275b60; border: 1px solid #a8c8cb; border-radius: .375rem; padding: .5rem .75rem; margin-bottom: .5rem; }
+.sl-overlap-warning { background: #fffbeb; color: #92400e; border: 1px solid #fcd34d; border-radius: .5rem; padding: 1rem; }
+.sl-timing-toolbar { flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+.sl-cozy .sl-timing-fields fieldset { border-color: var(--sl-border); }
+.sl-cozy tbody tr.sl-walk-row, .sl-cozy .sl-mobile-card.sl-walk-row { background: #edf5f5; }
+@media (max-width: 980px) {
+  .sl-cozy .startlijst-editor-col { width: 100%; }
+  .sl-cozy input, .sl-cozy select, .sl-cozy fieldset { box-sizing: border-box; max-width: 100%; }
+  .sl-cozy .grid > * { min-width: 0; }
+  .sl-cozy .startlijst-editor-col > .p-4 > .flex { flex-wrap: wrap; gap: 12px; }
+}

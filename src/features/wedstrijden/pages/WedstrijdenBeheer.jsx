@@ -370,16 +370,15 @@ export default function WedstrijdenBeheer() {
     setMsg("");
     if (!gekozen) return setMsg("Kies eerst een wedstrijd.");
     try {
+      const { data: current, error: readError } = await supabase.from('wedstrijden').select('startlijst_config').eq('id', gekozen.id).single();
+      if (readError) throw readError;
       const payload = {
         allowed_klassen: allowedKlassen,
         organisator_email: editForm.organisator_email || null,
         status: editForm.status || "open",
         wachtlijst_enabled: wachtlijstEnabled || false,
           startlijst_config: {
-          dressuurStart: startlijstConfig.dressuurStart || null,
-          interval: startlijstConfig.interval || 7,
-          stijltrailStart: startlijstConfig.stijltrailStart || null,
-          pauses: startlijstConfig.pauses || {},
+          ...(current?.startlijst_config || {}),
           jeugdAllowed: jeugdAllowed || {},
           offsetOverrides: (() => {
             try { return offsetOverridesText ? JSON.parse(offsetOverridesText) : {}; } catch(e) { return {}; }
