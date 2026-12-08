@@ -1,3 +1,5 @@
+import { createTestDefinition, testDescription } from '@/rules/weh/testDefinition';
+import { supportsComponent, normalizeClass } from '@/rules/weh/classes';
 import { useState, useEffect, useMemo } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { useWedstrijdContext } from "@/features/wedstrijden/context/WedstrijdContext";
@@ -7,7 +9,7 @@ const klasses = ["Introductieklasse (WE0)", "WE1", "WE2", "WE2+", "WE3", "WE4", 
 const onderdelen = ["Dressuur", "Stijltrail", "Speedtrail"];
 
 export default function ProefInstellingen() {
-  const { wedstrijden, selectedWedstrijdId, selectedWedstrijd, setSelectedWedstrijdId } = useWedstrijdContext();
+  const { wedstrijden, selectedWedstrijdId, setSelectedWedstrijdId } = useWedstrijdContext();
   const [proeven, setProeven] = useState([]);
   const [form, setForm] = useState({
     naam: "",
@@ -18,6 +20,22 @@ export default function ProefInstellingen() {
     jeugd: false
   });
   const [editingId, setEditingId] = useState(null);
+  const [savedDefinition, setSavedDefinition] = useState(null);
+  const [useSaved, setUseSaved] = useState(false);
+  const [custom, setCustom] = useState(false);
+  const [reason, setReason] = useState('');
+  const [courseConfig, setCourseConfig] = useState(null);
+  let definition = useSaved ? savedDefinition : null, definitionError = '';
+  if (!useSaved) {
+    try { definition = createTestDefinition({ ...form,
+      customMaximum: custom && form.onderdeel === 'Dressuur' ? form.max_score : undefined,
+      reason, course: courseConfig?.id === selectedWedstrijdId ? courseConfig.data?.[normalizeClass(form.klasse)] : undefined }); }
+    catch (error) { definitionError = error.message; }
+    if (form.onderdeel === 'Stijltrail' && courseConfig?.id !== selectedWedstrijdId) definitionError = 'Opgeslagen parcours wordt geladen.';
+    if (form.onderdeel === 'Stijltrail' && courseConfig?.error) definitionError = courseConfig.error;
+  }
+  const maximum = useSaved ? form.max_score : definition?.maximum ?? '';
+
   const [loading, setLoading] = useState(false);
   const [filterWedstrijdId, setFilterWedstrijdId] = useState("");
 
@@ -35,6 +53,23 @@ export default function ProefInstellingen() {
 
   useEffect(() => { fetchProeven(); }, [actieveWedstrijdId]);
 
+  useEffect(() => {
+    if (form.onderdeel !== 'Stijltrail' || useSaved || !selectedWedstrijdId) return;
+    let alive = true;
+    setCourseConfig(null);
+    (async () => {
+      try {
+        const { data, error } = await supabase.from('wedstrijden').select('protocol_config').eq('id', selectedWedstrijdId).maybeSingle();
+        if (error) throw error;
+        if (alive) setCourseConfig({ id: selectedWedstrijdId, data: data?.protocol_config });
+      } catch (error) {
+        if (alive) setCourseConfig({ id: selectedWedstrijdId, error: 'Parcours niet geladen: ' + error.message });
+      }
+    })();
+    return () => { alive = false; };
+  }, [selectedWedstrijdId, form.onderdeel, useSaved]);
+
+
   async function fetchProeven() {
     let query = supabase.from("proeven").select("*").order("id", { ascending: true });
     if (actieveWedstrijdId) {
@@ -45,16 +80,20 @@ export default function ProefInstellingen() {
   }
 
   async function handleAddOrUpdate() {
-    if (!form.naam || !form.klasse || !form.onderdeel || (!form.max_score && form.onderdeel !== "Speedtrail")) {
+    if (!form.naam || !form.klasse || !form.onderdeel || (!maximum && form.onderdeel !== "Speedtrail")) {
       alert("Vul alle verplichte velden in!");
       return;
+    }
+    if (!actieveWedstrijdId || definitionError || !supportsComponent(form.klasse, form.onderdeel)) {
+      alert(definitionError || 'Kies een wedstrijd en een toegestaan onderdeel.'); return;
     }
     setLoading(true);
     const proefData = {
       naam: form.naam,
       klasse: form.klasse + (form.jeugd ? " - Jeugd" : ""),
       onderdeel: form.onderdeel,
-      max_score: form.onderdeel === "Speedtrail" ? null : Number(form.max_score),
+      max_score: form.onderdeel === "Speedtrail" ? null : Number(maximum),
+      ...(!useSaved ? { scoring_config: definition } : {}),
       datum: form.datum || null, // Lege string wordt null
       wedstrijd_id: actieveWedstrijdId || null,
     };
@@ -72,7 +111,7 @@ export default function ProefInstellingen() {
         return;
       }
       setForm({ naam: "", klasse: "WE1", onderdeel: "Dressuur", max_score: "", datum: "", jeugd: false });
-      setEditingId(null);
+      setEditingId(null); setUseSaved(false); setCustom(false); setReason('');
       await fetchProeven();
       alert(editingId ? 'Proef bijgewerkt!' : 'Proef toegevoegd!');
     } catch (err) {
@@ -92,10 +131,10 @@ export default function ProefInstellingen() {
       klasse: proef.klasse.replace(" - Jeugd", ""),
       onderdeel: proef.onderdeel,
       max_score: proef.max_score || "",
-      datum: proef.datum,
+      datum: proef.datum || "",
       jeugd: proef.klasse.includes("Jeugd")
     });
-    setEditingId(proef.id);
+    setEditingId(proef.id); setUseSaved(true); setSavedDefinition(proef.scoring_config || null); setCustom(false); setReason('');
   }
 
   async function handleDelete(id) {
@@ -152,7 +191,7 @@ export default function ProefInstellingen() {
           className="pi-input"
           name="klasse"
           value={form.klasse}
-          onChange={e => setForm({ ...form, klasse: e.target.value })}
+          onChange={e => { setForm({ ...form, klasse: e.target.value }); setUseSaved(false); }}
           disabled={loading}
         >
           {klasses.map(k => <option key={k}>{k}</option>)}
@@ -161,19 +200,32 @@ export default function ProefInstellingen() {
           className="pi-input"
           name="onderdeel"
           value={form.onderdeel}
-          onChange={e => setForm({ ...form, onderdeel: e.target.value })}
+          onChange={e => { setForm({ ...form, onderdeel: e.target.value }); setUseSaved(false); }}
           disabled={loading}
         >
-          {onderdelen.map(o => <option key={o}>{o}</option>)}
+          {onderdelen.filter(o => supportsComponent(form.klasse,o)).map(o => <option key={o}>{o}</option>)}
         </select>
+        {definitionError && <p role="alert">{definitionError}</p>}
+        <p>{useSaved ? testDescription({scoring_config:savedDefinition}) : definition?.custom ? `Afwijkend maximum: ${definition.reason}` : definition ? `WEH ${definition.rulesVersion} · ${definition.testVersion || definition.component}` : ''}</p>
+        <details><summary>Geavanceerde proefinstellingen</summary>
+          {editingId && <label><input type="checkbox" checked={!useSaved} onChange={e=>setUseSaved(!e.target.checked)}/>Actuele proefversie toepassen (alleen zonder opgeslagen scores)</label>}
+          {!useSaved && form.onderdeel === 'Dressuur' && <>
+            <label><input type="checkbox" checked={custom} onChange={e=>setCustom(e.target.checked)}/>Afwijkende proef met eigen maximum</label>
+            {custom && <><label>Afwijkend maximum<input aria-label="Afwijkend maximum" type="number" min="1" value={form.max_score} onChange={e=>setForm({...form,max_score:e.target.value})}/></label>
+            <label>Toelichting afwijkende proef<input aria-label="Toelichting afwijkende proef" value={reason} onChange={e=>setReason(e.target.value)}/></label></>}
+          </>}
+          <p>Maxima en proefversies met opgeslagen scores zijn vergrendeld. Maak zo nodig een nieuwe proef; bestaande resultaten blijven behouden.</p>
+        </details>
         {/* Alleen voor niet-Speedtrail */}
         {form.onderdeel !== "Speedtrail" && (
           <input
             className="pi-input"
             name="max_score"
             type="number"
-            value={form.max_score}
-            onChange={e => setForm({ ...form, max_score: e.target.value })}
+            aria-label="Maximale punten"
+            value={maximum}
+            readOnly
+            title="Automatisch uit de vastgelegde proef"
             placeholder="Max punten"
             disabled={loading}
           />

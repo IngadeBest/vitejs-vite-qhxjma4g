@@ -76,7 +76,7 @@ export default function PublicResults() {
             {row.components && <div className="pr-total-details">{row.components.map(c => <div key={c.name}><span>{c.name}</span><span>{c.score}</span><strong>{c.points} pt</strong></div>)}</div>}
           </li>)}</ol>
         </section>
-        <p className="pr-help">DQ = gediskwalificeerd · EL = geëlimineerd · NS = niet gestart · HC = hors concours</p>
+        <p className="pr-help">DQ = gediskwalificeerd · EL = geëlimineerd · VV = vrijwillig verlaten · NS = niet gestart · HC = hors concours</p>
       </>}
       <footer className="pr-footer">Automatisch bijgewerkt iedere 20 seconden{updated && <> · Laatste update <time dateTime={updated.toISOString()}>{updated.toLocaleTimeString('nl-NL')}</time></>}</footer>
     </>}

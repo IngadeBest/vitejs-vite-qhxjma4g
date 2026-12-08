@@ -7,7 +7,7 @@ import { resultStatus } from '../src/rules/weh/scoring.js';
 // Only these database columns are needed; no contacts, notes or protocol comments.
 export const RESULT_COLUMNS = {
   inschrijvingen: 'id,startnummer,ruiter,paard,klasse,rubriek,deelnemer_status',
-  proeven: 'id,naam,klasse,onderdeel,max_score',
+  proeven: 'id,naam,klasse,onderdeel,max_score,scoring_config',
   scores: 'id,proef_id,ruiter_id,score,dq,result_status,ridden_time,penalty_seconds,bonus_seconds,score_revision,penalty_points:score_details->deduction',
 };
 

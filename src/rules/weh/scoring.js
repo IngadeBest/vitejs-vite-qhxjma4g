@@ -1,6 +1,6 @@
 // WEH 2026 v10 §2.3–2.5; totals stay unrounded until display.
 export const SCORE_RANGE = Object.freeze({ min: 0, max: 10, step: 0.5 });
-export const RESULT_STATUSES = Object.freeze(['completed', 'disqualified', 'eliminated', 'not_started', 'pending', 'hors_concours']);
+export const RESULT_STATUSES = Object.freeze(['completed', 'disqualified', 'eliminated', 'retired', 'not_started', 'pending', 'hors_concours']);
 export function assertMark(mark) {
   if (typeof mark !== 'number' || !Number.isFinite(mark) || mark < 0 || mark > 10 || !Number.isInteger(mark * 2)) throw new Error('Een cijfer moet 0–10 zijn in stappen van 0,5.');
   return mark;

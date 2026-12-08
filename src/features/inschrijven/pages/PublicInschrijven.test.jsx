@@ -83,3 +83,9 @@ it('offers both public documents below the title before filling in the form', as
  expect(container.querySelector('.wp-legal-acceptance h2').textContent).toBe('05 Voorwaarden & privacy');
  expect(container.querySelector('.wp-legal-check input').checked).toBe(false);
 });
+
+it.each(['<html>Unexpected page</html>','{"ok":false}'])('never confirms an unacknowledged HTTP 200 response: %s',async response=>{
+ fetchMock.mockResolvedValue({ok:true,status:200,text:async()=>response});
+ await mount();await set('[name=geboortedatum_ruiter]','2010-10-08');await submit();
+ expect(container.textContent).not.toContain('Dank je wel');
+});

@@ -281,3 +281,23 @@ it('prints Dutch dates and assigned numbers without duplicate block labels or he
  expect(html.match(/Traillopen:/g)).toHaveLength(1);expect(html).not.toContain('Traillopen — informatie');expect(html).not.toContain('Planningsblok');expect(html).not.toContain('Pauze: Pauze');
  expect(html).toContain('Traillopen: 12:30 – 12:50 (alle klassen)');
 });
+
+it('edits class intervals, verifies central persistence, reloads and resets to general timing',async()=>{
+ db.config={dressuurStart:'09:00',trailStart:'10:00',dressuurInterval:7,trailInterval:6,speedInterval:3,trailMode:'combined'};
+ await mount();await act(async()=>button('Toon geavanceerde timing').click());
+ expect(container.querySelector('[aria-label="WE0 Speedtrail interval"]')).toBeNull();
+ const input=container.querySelector('[aria-label="WE4 Stijltrail interval"]');
+ expect(input.placeholder).toBe('6');expect(input.value).toBe('');
+ await change(input,'10');await change(container.querySelector('[aria-label="WE4 Speedtrail interval"]'),'5');
+ await act(async()=>button('Opslaan').click());expect(db.config.classIntervals).toEqual({WE4:{trail:10,speed:5}});
+ await act(async()=>root.unmount());await mount();await act(async()=>button('Toon geavanceerde timing').click());
+ expect(container.querySelector('[aria-label="WE4 Stijltrail interval"]').value).toBe('10');
+ await change(container.querySelector('[aria-label="WE4 Stijltrail interval"]'),'');
+ await change(container.querySelector('[aria-label="WE4 Speedtrail interval"]'),'');
+ await act(async()=>button('Opslaan').click());expect(db.config.classIntervals).toEqual({});
+});
+
+it('loads new active registrations even when they are absent from saved rowOrder',async()=>{
+ db.config={rowOrder:[{id:'a',type:'entry'}]};
+ await mount();expect(visibleOrder()).toEqual(['a','b']);
+});

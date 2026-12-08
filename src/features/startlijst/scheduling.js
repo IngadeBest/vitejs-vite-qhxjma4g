@@ -39,7 +39,12 @@ export function normalizeSchedule(config = {}) {
     classComponents: canonicalClasses(config.classComponents),
     trailMode: config.trailMode ?? 'separate',
     classTrailModes: canonicalClasses(config.classTrailModes),
+    classIntervals: canonicalClasses(config.classIntervals),
   };
+}
+export function intervalFor(config, klasse, key) {
+  const value = classSettings(config.classIntervals, klasse)[key];
+  return value == null || value === '' ? Number(config[`${key}Interval`]) : Number(value);
 }
 export function entryComponents(row, config) {
   const allowed = getClass(row.klasse)?.requiredComponents;
@@ -97,7 +102,7 @@ function calculateLegacySchedule(rows, rawConfig) {
       pending[key] = 0;
       if (current[key] == null) continue;
       result[key] = clock(current[key]);
-      const end = current[key] + Number(config[`${key}Interval`]);
+      const end = current[key] + intervalFor(config, row.klasse, key);
       slots.push({ row, key, label, start: current[key], end });
       current[key] = end;
     }
@@ -108,6 +113,13 @@ export function validateSchedule(rows, rawConfig) {
   const config = normalizeSchedule(rawConfig);
   for (const { key, label } of COMPONENTS) {
     if (!Number.isInteger(config[`${key}Interval`]) || config[`${key}Interval`] < 1) throw new Error(`${label}: voer een positief interval in hele minuten in.`);
+  }
+  for (const [klasse, overrides] of Object.entries(config.classIntervals)) {
+    if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) throw new Error('Ongeldige intervallen per klasse.');
+    for (const [key, value] of Object.entries(overrides)) {
+      if (!COMPONENTS.some(c => c.key === key) || !Number.isInteger(Number(value)) || Number(value) < 1)
+        throw new Error(`${klasse}: voer een positief interval in hele minuten in of verwijder de afwijking.`);
+    }
   }
   if (!TRAIL_MODES.includes(config.trailMode) || Object.values(config.classTrailModes).some(mode => !TRAIL_MODES.includes(mode))) throw new Error('Kies een geldige planningswijze voor de trailonderdelen.');
   for (const row of rows.filter(isPlanningBlock)) {
@@ -202,7 +214,7 @@ function calculateAdvancedSchedule(rows, config) {
   const slot=(row,key,start)=>{
     if(start==null)return;
     times[row.id][key]=clock(start);
-    const end=start+config[`${key}Interval`];
+    const end=start+intervalFor(config,row.klasse,key);
     slots.push({row,key,label:COMPONENTS.find(c=>c.key===key).label,start,end});
     current[key]=end;used.add(key);
   };
@@ -237,7 +249,7 @@ function calculateAdvancedSchedule(rows, config) {
       return;
     }
     const active=components(row);
-    if(active.includes('dressuur'))slot(row,'dressuur',reserve(anchor('dressuur',row),[{key:'dressuur',offset:0,duration:config.dressuurInterval}],row));
+    if(active.includes('dressuur'))slot(row,'dressuur',reserve(anchor('dressuur',row),[{key:'dressuur',offset:0,duration:intervalFor(config,row.klasse,'dressuur')}],row));
     if(combined(row)){
       const klass=classKey(row.klasse),override=!seen.trail.has(klass)?minutes(classSettings(config.klasseStartTimes,row.klasse).trail):null;
       let start=override==null?current.trail:override+jointPending;
@@ -245,12 +257,12 @@ function calculateAdvancedSchedule(rows, config) {
       if(start!=null&&start<earliest){information.push(`Gecombineerde trail: start van klasse ${row.klasse} verschoven naar ${clock(earliest)} om het vorige blok af te ronden.`);start=earliest;}
       if(!seen.speed.has(klass)&&minutes(classSettings(config.klasseStartTimes,row.klasse).speed)!=null)
         information.push(`${row.klasse}: de opgeslagen handmatige Speedtrailstart wordt niet gebruikt; Speedtrail volgt automatisch op Stijltrail.`);
-      start=reserve(start,[{key:'trail',offset:0,duration:config.trailInterval},{key:'speed',offset:config.trailInterval,duration:config.speedInterval}],row);
-      if(start!=null){slot(row,'trail',start);slot(row,'speed',start+config.trailInterval);current.trail=current.speed;}
+      start=reserve(start,[{key:'trail',offset:0,duration:intervalFor(config,row.klasse,'trail')},{key:'speed',offset:intervalFor(config,row.klasse,'trail'),duration:intervalFor(config,row.klasse,'speed')}],row);
+      if(start!=null){slot(row,'trail',start);slot(row,'speed',start+intervalFor(config,row.klasse,'trail'));current.trail=current.speed;}
       for(const key of ['trail','speed']){seen[key].add(klass);pending[key]=0;floor[key]=null;}
       jointPending=0;previousCombined=true;
     }else{
-      for(const key of active.filter(key=>key!=='dressuur'))slot(row,key,reserve(anchor(key,row),[{key,offset:0,duration:config[`${key}Interval`]}],row));
+      for(const key of active.filter(key=>key!=='dressuur'))slot(row,key,reserve(anchor(key,row),[{key,offset:0,duration:intervalFor(config,row.klasse,key)}],row));
       jointPending=0;previousCombined=false;
     }
   });

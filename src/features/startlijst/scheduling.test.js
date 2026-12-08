@@ -169,3 +169,28 @@ describe('fixed walk reservations and consecutive trail pairs',()=>{
   expect(()=>validateSchedule([fixed('w')],paired)).not.toThrow();
  });
 });
+
+describe('class interval overrides',()=>{
+ const overrides={WE4:{dressuur:9,trail:10,speed:5},WE2:{dressuur:8,trail:8,speed:4},WE1:{trail:6}};
+ const rows=[entry('a','WE4'),entry('b','WE4'),entry('c','WE2'),entry('d','WE2'),entry('e','WE1'),entry('f','WE1')];
+ it('uses the duration of each combination at class transitions in combined planning',()=>{
+  const t=times(rows,{trailMode:'combined',classIntervals:overrides});
+  expect(rows.map(r=>[t[r.id].trail,t[r.id].speed])).toEqual([['10:00','10:10'],['10:15','10:25'],['10:30','10:38'],['10:42','10:50'],['10:54',''],['11:00','']]);
+  expect(t.c.dressuur).toBe('09:18');expect(t.e.dressuur).toBe('09:34');
+ });
+ it('uses overrides in separate planning and falls back when removed',()=>{
+  expect(times(rows,{classIntervals:overrides}).c).toMatchObject({trail:'10:20',speed:'11:10'});
+  expect(times(rows,{classIntervals:{}}).b).toMatchObject({dressuur:'09:07',trail:'10:06',speed:'11:03'});
+  expect(times([entry('a','WE2 - Jeugd'),entry('b','WE2')],{classIntervals:{we2:{trail:8}}}).b.trail).toBe('10:08');
+ });
+ it('keeps fixed walks, breaks and manual starts with the actual class durations',()=>{
+  const t=times([entry('a','WE4'),{id:'p',type:'break',duration:5,components:['trail','speed']},entry('b','WE2'),{id:'w',type:'walk',duration:20,startMode:'fixed',fixedStart:'10:25',components:['trail','speed']},entry('c','WE2')],{trailMode:'combined',classIntervals:overrides});
+  expect(t.a.speed).toBe('10:10');expect(t.p.trail).toBe('10:15');expect(t.b.trail).toBe('10:45');expect(t.b.speed).toBe('10:53');expect(t.c.trail).toBe('10:57');
+  const result=calculateSchedule([entry('a','WE4'),entry('b','WE2')],{...config,classIntervals:overrides,klasseStartTimes:{WE2:{trail:'10:05'}}});
+  expect(result.warnings.join(' ')).toContain('10:10');
+ });
+ it('rejects invalid overrides without changing existing settings',()=>{
+  for(const trail of [0,-1,1.5,'x']) expect(()=>validateSchedule(rows,{...config,classIntervals:{WE2:{trail}}})).toThrow('interval');
+  expect(()=>validateSchedule(rows,{...config,classIntervals:{WE2:{}}})).not.toThrow();
+ });
+});

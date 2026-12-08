@@ -832,6 +832,7 @@ export default function Startlijst() {
   const [classComponents, setClassComponents] = useState({});
   const [trailMode, setTrailMode] = useState('separate');
   const [classTrailModes, setClassTrailModes] = useState({});
+  const [classIntervals, setClassIntervals] = useState({});
   const [scheduleVersion, setScheduleVersion] = useState(null);
   const [loadedScope, setLoadedScope] = useState(startlijstScope('', ''));
   const [savedConfigSignature, setSavedConfigSignature] = useState('');
@@ -1181,7 +1182,7 @@ Plak je data hieronder:`);
         trailStart: trailStarttijd,
         interval: tussenPauze,
         dressuurInterval: tussenPauze, trailInterval, speedInterval,
-        speedStart: speedStarttijd, enabledComponents, classComponents, trailMode, classTrailModes, scheduleVersion,
+        speedStart: speedStarttijd, enabledComponents, classComponents, trailMode, classTrailModes, classIntervals, scheduleVersion,
         pauzeMinuten,
         klasseStartTimes,
       };
@@ -1218,7 +1219,7 @@ Plak je data hieronder:`);
       setDressuurStarttijd(normalized.dressuurStart); setTrailStarttijd(normalized.trailStart); setSpeedStarttijd(normalized.speedStart);
       setTussenPauze(normalized.dressuurInterval); setTrailInterval(normalized.trailInterval); setSpeedInterval(normalized.speedInterval);
       setEnabledComponents(normalized.enabledComponents); setClassComponents(normalized.classComponents);
-      setTrailMode(normalized.trailMode); setClassTrailModes(normalized.classTrailModes);
+      setTrailMode(normalized.trailMode); setClassTrailModes(normalized.classTrailModes); setClassIntervals(normalized.classIntervals);
       setKlasseStartTimes(normalized.klasseStartTimes); setPauzeMinuten(normalized.pauzeMinuten ?? 15); setScheduleVersion(normalized.scheduleVersion ?? null);
       setDbMessage('Lokale planning hersteld. Controleer en klik Opslaan om deze centraal te bewaren. Deelnemersgegevens zijn behouden.');
     } catch (error) { setDbMessage(`Herstellen niet uitgevoerd: ${error.message}`); }
@@ -1312,13 +1313,13 @@ Plak je data hieronder:`);
       setEnabledComponents(normalized.enabledComponents);
       setClassComponents(normalized.classComponents || {});
       setTrailMode(normalized.trailMode);
-      setClassTrailModes(normalized.classTrailModes);
+      setClassTrailModes(normalized.classTrailModes); setClassIntervals(normalized.classIntervals);
       setScheduleVersion(normalized.scheduleVersion ?? null);
       setSavedConfigSignature(JSON.stringify({ dressuurStart: normalized.dressuurStart, trailStart: normalized.trailStart,
         speedStart: normalized.speedStart, dressuurInterval: normalized.dressuurInterval,
         trailInterval: normalized.trailInterval, speedInterval: normalized.speedInterval,
         enabledComponents: normalized.enabledComponents, classComponents: normalized.classComponents || {},
-        trailMode: normalized.trailMode, classTrailModes: normalized.classTrailModes,
+        trailMode: normalized.trailMode, classTrailModes: normalized.classTrailModes, classIntervals: normalized.classIntervals,
         klasseStartTimes: normalized.klasseStartTimes, pauzeMinuten: normalized.pauzeMinuten ?? 15, scheduleVersion: normalized.scheduleVersion ?? null }));
       setPauzeMinuten(config.pauzeMinuten ?? 15);
       setKlasseStartTimes(normalized.klasseStartTimes);
@@ -1449,9 +1450,9 @@ Plak je data hieronder:`);
 
   const timingConfig = useMemo(() => ({ dressuurStart: dressuurStarttijd, trailStart: trailStarttijd,
     speedStart: speedStarttijd, dressuurInterval: tussenPauze, trailInterval, speedInterval,
-    enabledComponents, classComponents, trailMode, classTrailModes, klasseStartTimes, pauzeMinuten, scheduleVersion }),
+    enabledComponents, classComponents, trailMode, classTrailModes, classIntervals, klasseStartTimes, pauzeMinuten, scheduleVersion }),
     [dressuurStarttijd, trailStarttijd, speedStarttijd, tussenPauze, trailInterval, speedInterval,
-      enabledComponents, classComponents, trailMode, classTrailModes, klasseStartTimes, pauzeMinuten, scheduleVersion]);
+      enabledComponents, classComponents, trailMode, classTrailModes, classIntervals, klasseStartTimes, pauzeMinuten, scheduleVersion]);
   const schedule = useMemo(() => calculateSchedule(rows, timingConfig), [rows, timingConfig]);
   const calculatedTimesForView = schedule.times;
   const pairedClass = klasse => trailModeFor(timingConfig, klasse) === 'combined' && ['trail','speed'].every(key => entryComponents({klasse}, normalizeSchedule(timingConfig)).includes(key));
@@ -1720,7 +1721,7 @@ Plak je data hieronder:`);
         {/* Per-klasse starttijden configuratie */}
         {showAdvancedTiming && classOrder.length > 0 && (
           <div className={`${cardClass} p-4`}>
-            <h3 className="text-md font-semibold text-gray-900 mb-3">Per klasse starttijden (optioneel)</h3>
+            <h3 className="text-md font-semibold text-gray-900 mb-3">Geavanceerde timing per klasse</h3>
             <p className="text-sm text-gray-600 mb-3">
               <strong>Automatisch doornummeren:</strong> Vul een starttijd in voor de eerste klasse. Alle klassen erna nummeren automatisch door, 
               tenzij je voor een volgende klasse een nieuwe starttijd invult - dan begint vanaf daar weer een nieuwe reeks.
@@ -1749,6 +1750,17 @@ Plak je data hieronder:`);
                         <input type="checkbox" checked={selected.includes(c.key)} onChange={e => setClassComponents(prev => ({ ...prev, [klasse]: e.target.checked ? [...selected, c.key] : selected.filter(k => k !== c.key) }))} /> {c.label}
                         <input type="time" aria-label={`${klasse} ${c.label} starttijd`} disabled={!selected.includes(c.key) || (c.key === 'speed' && pairedClass(klasse))} value={c.key === 'speed' && pairedClass(klasse) ? '' : klasseStartTimes[klasse]?.[c.key] || ''}
                           onChange={e => setKlasseStartTimes(prev => ({ ...prev, [klasse]: { ...prev[klasse], [c.key]: e.target.value } }))} />
+                        <span>Interval (minuten)</span>
+                        <input type="number" min="1" step="1" aria-label={`${klasse} ${c.label} interval`}
+                          disabled={!selected.includes(c.key)} placeholder={String({dressuur:tussenPauze,trail:trailInterval,speed:speedInterval}[c.key])}
+                          value={classIntervals[klasse]?.[c.key] ?? ''}
+                          onChange={e => { const value=e.target.value; setClassIntervals(previous => {
+                            const next={...previous}, overrides={...next[klasse]};
+                            if(value === '') delete overrides[c.key]; else overrides[c.key]=Number(value);
+                            if(Object.keys(overrides).length) next[klasse]=overrides; else delete next[klasse];
+                            return next;
+                          }); }} />
+                        <span className="text-xs text-gray-500">Leeg = algemeen: {{dressuur:tussenPauze,trail:trailInterval,speed:speedInterval}[c.key]} min. Wis de waarde om terug te keren.</span>
                       </label>;
                     })}
                   </div>

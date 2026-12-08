@@ -18,6 +18,7 @@ async function selectTest(){await change(host.querySelectorAll('select')[0],'Int
 it('automatically selects the only matching test and saves all marks with their calculated total',async()=>{
  await selectTest();expect(host.querySelectorAll('select')[2].value).toBe('1');
  await change(host.querySelectorAll('select')[3],'1');
+ await act(async()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='Alle protocolcijfers invoeren').click());
  const inputs=host.querySelectorAll('input[aria-label^="Cijfer"]');expect(inputs).toHaveLength(27);
  for(const input of inputs)await change(input,'7');
  await act(async()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='Opslaan').click());
@@ -25,6 +26,7 @@ it('automatically selects the only matching test and saves all marks with their 
 });
 it('keeps incomplete protocol input instead of saving empty marks as zero',async()=>{
  await selectTest();await change(host.querySelectorAll('select')[3],'1');
+ await act(async()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='Alle protocolcijfers invoeren').click());
  await change(host.querySelector('input[aria-label="Cijfer 1"]'),'7');
  await act(async()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='Opslaan').click());
  expect(state.writes).toHaveLength(0);expect(host.textContent).toContain('Vul ieder cijfer in');expect(host.querySelector('input[aria-label="Cijfer 1"]').value).toBe('7');
@@ -39,4 +41,22 @@ it('reopens stored marks and preserves them when a concurrent update is rejected
  expect(state.writes[0].score).toBe(190);expect(state.writes[0].score_revision).toBe(3);
  expect(host.textContent).toContain('Deze score is intussen gewijzigd');
  expect(host.querySelector('input[aria-label="Cijfer 1"]').value).toBe('8');
+});
+it('defaults to total points with an automatic maximum and percentage, without double deduction',async()=>{
+ await selectTest(); await change(host.querySelectorAll('select')[3],'1');
+ expect(host.querySelectorAll('input[aria-label^="Cijfer"]')).toHaveLength(0);
+ expect(host.textContent).toContain('/ 270 punten');
+ expect(host.querySelector('output').textContent).toBe('—');
+ await change(host.querySelector('input[aria-label="Behaalde punten na aftrek"]'),'202,5');
+ expect(host.querySelector('output').textContent).toBe('75.0%');
+ await act(async()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='Opslaan').click());
+ expect(state.writes[0]).toMatchObject({score:202.5,score_details:{max:270,inputMode:'net_total'}});
+});
+it('rejects percentages, blank values and points above the maximum',async()=>{
+ await selectTest();await change(host.querySelectorAll('select')[3],'1');
+ for(const value of ['','75%','271']) {
+  await change(host.querySelector('input[aria-label="Behaalde punten na aftrek"]'),value);
+  await act(async()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='Opslaan').click());
+  expect(state.writes).toHaveLength(0);
+ }
 });

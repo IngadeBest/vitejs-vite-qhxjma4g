@@ -8,7 +8,7 @@ import { padStartnummer, lookupOffset } from '@/lib/startnummer';
 import { useWedstrijden } from "@/features/inschrijven/pages/hooks/useWedstrijden";
 import { useWedstrijdContext } from "@/features/wedstrijden/context/WedstrijdContext";
 import { obstacleOptions, obstacleLabel, obstacleGuidance, validateCourse } from "@/rules/weh/obstacles";
-import { CLASSES, supportsComponent, normalizeClass, normalizeComponent } from "@/rules/weh/classes";
+import { CLASSES, supportsComponent, normalizeClass, normalizeComponent, resultClassKey } from "@/rules/weh/classes";
 import { speedEventRules } from "@/rules/weh/speedTrail";
 import jsPDF from 'jspdf';
 import { generatePdfBlob, KLASSEN as PDF_KLASSEN, ONDERDELEN as PDF_ONDERDELEN } from '@/pdf/buildPdf';
@@ -60,6 +60,8 @@ export default function ProtocolGenerator() {
 
   const [dbMsg, setDbMsg] = useState("");
   const [dbMax, setDbMax] = useState(null);
+  const [dressageTests, setDressageTests] = useState([]);
+  const [definitionError, setDefinitionError] = useState('');
   const [savedItems, setSavedItems] = useState(null);
   const [savingItems, setSavingItems] = useState(false);
   const savingItemsRef = useRef(false);
@@ -150,10 +152,17 @@ export default function ProtocolGenerator() {
   useEffect(() => {
     let alive = true;
     (async () => {
-      setDbMsg(""); setDbMax(null); setItems([]); setSavedItems(null);
+      setDbMsg(""); setDbMax(null); setItems([]); setSavedItems(null); setDressageTests([]); setDefinitionError('Proefversie wordt geladen.');
       if (!config.wedstrijd_id || !config.klasse || !config.onderdeel) return;
       
       if (config.onderdeel === 'dressuur') {
+        try {
+          const {data, error} = await supabase.from('proeven').select('*').eq('wedstrijd_id',config.wedstrijd_id);
+          if (!alive) return;
+          if (error) throw error;
+          setDressageTests((data || []).filter(t=>normalizeClass(t.klasse)===normalizeClass(config.klasse) && normalizeComponent(t.onderdeel)==='Dressuur'));
+          setDefinitionError('');
+        } catch(error) { if (alive) {setDefinitionError('Proefversie niet geladen: '+error.message);setDbMsg('Proefversie niet geladen: '+error.message);} return; }
         setItems(dressageRows(config.klasse));
         setDbMax(dressageMaximum(config.klasse));
         setDbMsg('Officiële dressuurproef geladen (WEH 2026 v10).');
@@ -336,6 +345,11 @@ export default function ProtocolGenerator() {
     const src = (dbRows && dbRows.length) ? dbRows : csvRows;
     return (src || []).map((d, idx) => ({
       rulesVersion: WEH_METADATA.rulebookVersion,
+      ...(config.onderdeel === 'dressuur' ? (() => {
+        const matches = dressageTests.filter(t=>resultClassKey(t.klasse,t.rubriek)===resultClassKey(config.klasse,d.rubriek || selectedRubriek));
+        if (definitionError || matches.length>1) return {definitionError:definitionError || 'Meerdere dressuurproeven voor deze klasse/rubriek. Selecteer de bedoelde proef in Proefinstellingen.'};
+        return matches[0] ? {scoring_config:matches[0].scoring_config, stored_maximum:matches[0].max_score} : {};
+      })() : {}),
       onderdeel: config.onderdeel,
       klasse: config.klasse,
       klasse_naam: KLASSEN.find((k) => k.code === config.klasse)?.naam || config.klasse,
@@ -352,7 +366,7 @@ export default function ProtocolGenerator() {
       max_score: dbMax,
       onderdeel_label: ONDERDELEN.find(o=>o.code===config.onderdeel)?.label || config.onderdeel
     }));
-  }, [csvRows, dbRows, config, selectedWedstrijd, dbMax, selectedRubriek]);
+  }, [csvRows, dbRows, config, selectedWedstrijd, dbMax, selectedRubriek, dressageTests, definitionError]);
 
   const previewPdf = async () => {
     try {

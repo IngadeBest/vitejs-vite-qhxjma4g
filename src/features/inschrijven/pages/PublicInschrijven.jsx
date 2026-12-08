@@ -9,7 +9,6 @@ import { useSearchParams } from "react-router-dom";
 import { useWedstrijden } from "@/features/inschrijven/pages/hooks/useWedstrijden";
 import { supabase } from "@/lib/supabaseClient";
 
-import { notifyOrganisator } from "@/lib/notifyOrganisator";
 import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import { Card } from "@/ui/card";
@@ -129,7 +128,8 @@ export default function PublicInschrijven() {
           const { count: totaalCount, error: totaalError } = await supabase
             .from('inschrijvingen')
             .select('id', { count: 'exact', head: true })
-            .eq('wedstrijd_id', gekozenWedstrijd.id);
+            .eq('wedstrijd_id', gekozenWedstrijd.id)
+            .or('deelnemer_status.is.null,deelnemer_status.eq.actief');
           if (!totaalError && mounted) {
             setTotaalCapacityLimit(totaalMax);
             setTotaalCurrentCount(totaalCount || 0);
@@ -148,7 +148,8 @@ export default function PublicInschrijven() {
             .from('inschrijvingen')
             .select('id', { count: 'exact', head: true })
             .eq('wedstrijd_id', gekozenWedstrijd.id)
-            .eq('klasse', form.klasse);
+            .eq('klasse', form.klasse)
+            .or('deelnemer_status.is.null,deelnemer_status.eq.actief');
           if (error) {
             // ignore — we simply won't show count
             setCurrentCount(null);
@@ -239,60 +240,12 @@ export default function PublicInschrijven() {
         if (!allowedKlassenForWedstrijd.includes(payload.klasse)) throw new Error('Geselecteerde klasse is niet toegestaan voor deze wedstrijd.');
       }
 
-      // capacity double-check (client-side). Server should also verify to avoid race conditions.
-      try {
-        const cfg = gekozenWedstrijd && (gekozenWedstrijd.startlijst_config && typeof gekozenWedstrijd.startlijst_config === 'object') ? gekozenWedstrijd.startlijst_config : (gekozenWedstrijd && gekozenWedstrijd.startlijst_config ? JSON.parse(gekozenWedstrijd.startlijst_config) : null);
-        
-        // Check totaal maximum voor hele wedstrijd
-        if (cfg && cfg.totaalMaximum !== undefined && cfg.totaalMaximum !== null) {
-          const { count: totaalCount, error: totaalError } = await supabase
-            .from('inschrijvingen')
-            .select('id', { count: 'exact', head: true })
-            .eq('wedstrijd_id', payload.wedstrijd_id);
-          if (totaalError) throw totaalError;
-          if ((totaalCount || 0) >= Number(cfg.totaalMaximum)) {
-            // Check if wachtlijst is enabled
-            if (gekozenWedstrijd.wachtlijst_enabled) {
-              setShowWachtlijst(true);
-              throw new Error(`De wedstrijd is volledig volzet (${totaalCount}/${cfg.totaalMaximum} deelnemers). Je kunt je op de wachtlijst plaatsen.`);
-            }
-            throw new Error(`De wedstrijd is volledig volzet (${totaalCount}/${cfg.totaalMaximum} deelnemers). Neem contact op met de organisatie.`);
-          }
-        }
-        
-        // Check per-klasse capaciteit
-        const cap = cfg && cfg.capacities ? (cfg.capacities[payload.klasse] ?? null) : null;
-        if (cap !== undefined && cap !== null) {
-          const { count, error } = await supabase
-            .from('inschrijvingen')
-            .select('id', { count: 'exact', head: true })
-            .eq('wedstrijd_id', payload.wedstrijd_id)
-            .eq('klasse', payload.klasse);
-          if (error) throw error;
-          if ((count || 0) >= Number(cap)) {
-            // Check if wachtlijst is enabled
-            if (gekozenWedstrijd.wachtlijst_enabled) {
-              setShowWachtlijst(true);
-              throw new Error(`De klasse is volzet (${count}/${cap}). Je kunt je op de wachtlijst plaatsen.`);
-            }
-            // if an alternate is configured, suggest it
-            const alternate = cfg.alternates ? cfg.alternates[payload.klasse] : null;
-            if (alternate) {
-              throw new Error(`De klasse is volzet (${count}/${cap}). Er is een alternatieve wedstrijd ingesteld. Kies deze of contacteer de organisatie.`);
-            }
-            throw new Error(`De klasse is volzet (${count}/${cap}). Neem contact op met de organisatie.`);
-          }
-        }
-      } catch (e) {
-        // surface capacity error to user
-        throw e;
-      }
-
+      // The server checks all active registrations; public RLS counts are only hints.
       const res = await fetch('/api/inschrijvingen', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       const text = await res.text().catch(() => '');
       let json = {};
       try { json = text ? JSON.parse(text) : {}; } catch (e) { json = { raw: text }; }
-      if (!res.ok) {
+      if (!res.ok || json.ok !== true) {
         const msg = (json && json.message) ? json.message : (json.error || (json.raw ? String(json.raw) : 'Opslaan mislukt'));
         // Check if wachtlijst is enabled for this error
         if ((json.error === 'WEDSTRIJD_VOLZET_WACHTLIJST' || json.error === 'KLASSE_VOLZET_WACHTLIJST') && json.wachtlijst_enabled) {
@@ -300,9 +253,6 @@ export default function PublicInschrijven() {
         }
         throw new Error(`API ${res.status}: ${msg}`);
       }
-
-      // best effort notify via existing client helper (still useful)
-      try { await notifyOrganisator({ wedstrijd: gekozenWedstrijd, inschrijving: payload }); } catch (e) { /* ignore */ }
 
       setDone(true);
     } catch (e) {
@@ -354,7 +304,7 @@ export default function PublicInschrijven() {
       });
       const json = await res.json().catch(() => ({}));
       
-      if (!res.ok) {
+      if (!res.ok || json.ok !== true) {
         const msg = json.message || json.error || 'Toevoegen aan wachtlijst mislukt';
         throw new Error(msg);
       }
@@ -395,7 +345,7 @@ export default function PublicInschrijven() {
             Je inschrijving is ontvangen
             {gekozenWedstrijd?.naam ? <> voor <b>{gekozenWedstrijd.naam}</b></> : null}.
           </p>
-          <p>Je ontvangt binnenkort een bevestiging van inschrijving per e-mail.</p>
+          <p>Je inschrijving is opgeslagen. Bewaar deze bevestiging; neem bij vragen contact op met de organisatie.</p>
         </Card>
       </Container>
     );

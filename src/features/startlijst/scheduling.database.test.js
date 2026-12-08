@@ -33,6 +33,8 @@ beforeAll(async () => {
   await db.exec(file('migrations/20261206120000_allow_all_classes_for_trail_walks.sql'));
   await db.exec(file('migrations/20261206130000_fixed_walks_and_combined_trails.sql'));
   await db.exec(file('migrations/20261206130000_fixed_walks_and_combined_trails.sql'));
+  await db.exec(file('supabase/migrations/20261207150913_class_start_intervals.sql'));
+  await db.exec(file('supabase/migrations/20261207150913_class_start_intervals.sql'));
   await db.query('INSERT INTO public.wedstrijden(id,startlijst_config) VALUES($1,$2)', ['00000000-0000-0000-0000-000000000003', JSON.stringify({trailStart:'10:00',trailMode:'separate',pauses:[]})]);
   await db.query('INSERT INTO public.admins VALUES($1)', [admin]);
   await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)", [admin]);
@@ -129,4 +131,19 @@ it('keeps Saturday and Sunday configurations isolated',async()=>{
  expect((await db.query('SELECT startlijst_config FROM public.wedstrijden WHERE id=$1',[sunday])).rows[0].startlijst_config).toEqual({trailStart:'10:00',trailMode:'separate',pauses:[]});
  await db.query('SELECT public.save_startlijst($1,$2,$3,$4)',[sunday,JSON.stringify([entry('Sunday rider')]),JSON.stringify({trailStart:'14:00',trailMode:'combined'}),scope]);
  expect(await readConfig()).toEqual(saturday);
+});
+
+it('persists and removes class intervals, validates atomically and preserves registration details',async()=>{
+ const entries=(await db.query('SELECT * FROM public.inschrijvingen WHERE wedstrijd_id=$1',[wedstrijd])).rows.map(r=>({...r,type:'entry',dbId:r.id}));
+ const before=(await db.query('SELECT * FROM public.inschrijvingen ORDER BY id')).rows;
+ const classIntervals={WE4:{dressuur:9,trail:10,speed:5},WE2:{trail:8,speed:4},WE1:{trail:6}};
+ await save(entries,{classIntervals});expect((await readConfig()).classIntervals).toEqual(classIntervals);
+ for(const invalid of [{WE2:{trail:0}},{WE2:{speed:1.5}},{WE2:{trail:'8'}},{WE2:[]},{WE2:{unknown:4}}])
+  await expect(save([entry('Must rollback')],{classIntervals:invalid})).rejects.toThrow(/nterval/);
+ expect((await db.query('SELECT * FROM public.inschrijvingen ORDER BY id')).rows.map(({volgorde,...r})=>r)).toEqual(before.map(({volgorde,...r})=>r));
+ const selectedScope='["WE2",""]';
+ await save(entries,{classIntervals:{WE2:{trail:9}}},selectedScope);
+ expect((await readConfig()).classIntervals).toEqual(classIntervals);
+ expect((await readConfig()).startlijstScopes[selectedScope].classIntervals).toEqual({WE2:{trail:9}});
+ await save(entries,{classIntervals:{}});expect((await readConfig()).classIntervals).toEqual({});
 });

@@ -66,3 +66,10 @@ it('uses scope-specific modes without changing the general mode or another day',
  expect(configForScope(saturday,'')).toMatchObject({trailMode:'combined',classTrailModes:{WE3:'separate'}});
  expect(configForScope(sunday,'')).toEqual(sunday);
 });
+
+it('detects an RPC that stores general timing but silently drops class intervals',async()=>{
+ const general={dressuurInterval:7,trailInterval:6,speedInterval:3};
+ const query={select:()=>query,eq:()=>query,maybeSingle:async()=>({data:{startlijst_config:{...general,rowOrder:[],pauses:[]}}})};
+ const client={rpc:async()=>({data:[]}),from:()=>query};
+ await expect(saveStartlijst(client,'w',[],{...general,classIntervals:{WE4:{trail:10,speed:5}}},'["",""]')).rejects.toThrow('startlijstmigratie');
+});

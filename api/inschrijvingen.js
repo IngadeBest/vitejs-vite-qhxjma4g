@@ -1,3 +1,5 @@
+import { normalizeClass } from '../src/rules/weh/classes.js';
+import { activeRegistrations, sameRegistration } from '../src/lib/registrationIdentity.js';
 import { termsError, acceptanceRecord } from '../src/features/legal/termsAcceptance.js';
 import { registrationErrors, registrationPayload } from '../src/lib/registrationDetails.js';
 import { createClient } from '@supabase/supabase-js';
@@ -138,41 +140,19 @@ export default async function handler(req, res) {
       return res.status(400).json({ ok: false, error: 'CATEGORIE_NOT_ALLOWED', message: 'Geselecteerde categorie niet toegestaan voor deze klasse.'});
     }
 
-    const normalizedEmail = (b.email || '').trim().toLowerCase();
-    const normalizedRuiter = (b.ruiter || '').trim().toLowerCase();
-    const normalizedPaard = (b.paard || '').trim().toLowerCase();
-
-    if (normalizedEmail || (normalizedRuiter && normalizedPaard)) {
-      const duplicateClient = supabaseServer || createClient(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL, process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY);
-      const { data: bestaandeInschrijvingen, error: duplicateError } = await duplicateClient
-        .from('inschrijvingen')
-        .select('id, ruiter, paard, klasse, email')
-        .eq('wedstrijd_id', wedstrijd_id)
-        .eq('klasse', b.klasse)
-        .or('deelnemer_status.is.null,deelnemer_status.eq.actief')
-        .limit(10);
-
-      if (duplicateError) {
-        console.error('Duplicate check error:', duplicateError);
-      } else {
-        const isDubbel = (bestaandeInschrijvingen || []).some((item) => {
-          const itemEmail = (item.email || '').trim().toLowerCase();
-          const itemRuiter = (item.ruiter || '').trim().toLowerCase();
-          const itemPaard = (item.paard || '').trim().toLowerCase();
-
-          if (normalizedEmail && itemEmail && normalizedEmail === itemEmail) return true;
-          if (normalizedRuiter && normalizedPaard && normalizedRuiter === itemRuiter && normalizedPaard === itemPaard) return true;
-          return false;
-        });
-
-        if (isDubbel) {
-          return res.status(409).json({
-            ok: false,
-            error: 'DUPLICATE_INSCHRIJVING',
-            message: 'Je lijkt al ingeschreven te zijn voor deze klasse. Neem contact op met de organisatie voor wijzigingen of afmelding.'
-          });
-        }
-      }
+    if (!String(b.ruiter || '').trim() || !String(b.paard || '').trim()) {
+      return res.status(400).json({ok:false,error:'COMBINATION_REQUIRED',message:'Vul ruiter en paard in.'});
+    }
+    if (!supabaseServer) return res.status(503).json({ok:false,error:'REGISTRATION_CHECK_UNAVAILABLE',message:'Inschrijven is tijdelijk niet beschikbaar. Neem contact op met de organisatie.'});
+    let active;
+    try {
+      active = await activeRegistrations(supabaseServer || publicFetch, wedstrijd.id);
+    } catch (error) {
+      console.error('Registration verification failed:', error.message);
+      return res.status(503).json({ok:false,error:'REGISTRATION_CHECK_FAILED',message:'De bestaande inschrijvingen konden niet worden gecontroleerd. Probeer later opnieuw of neem contact op met de organisatie.'});
+    }
+    if (active.some(item => sameRegistration(item, b))) {
+      return res.status(409).json({ok:false,error:'DUPLICATE_INSCHRIJVING',message:'Deze combinatie staat al ingeschreven voor deze klasse en rubriek. Neem contact op met de organisatie voor wijzigingen.'});
     }
 
     // Server-side capacity validation
@@ -185,13 +165,8 @@ export default async function handler(req, res) {
 
       // Check totaal maximum voor hele wedstrijd
       if (cfg && cfg.totaalMaximum !== undefined && cfg.totaalMaximum !== null) {
-        const totaalClient = supabaseServer || createClient(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL, process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY);
-        const { count: totaalCount, error: totaalError } = await totaalClient
-          .from('inschrijvingen')
-          .select('id', { count: 'exact', head: true })
-          .eq('wedstrijd_id', wedstrijd_id);
-        
-        if (!totaalError && (totaalCount || 0) >= Number(cfg.totaalMaximum)) {
+        const totaalCount = active.length;
+        if (totaalCount >= Number(cfg.totaalMaximum)) {
           // Check if wachtlijst is enabled
           if (wedstrijd.wachtlijst_enabled) {
             return res.status(400).json({ 
@@ -230,14 +205,8 @@ export default async function handler(req, res) {
       // Check per-klasse capaciteit
       const cap = cfg && cfg.capacities ? (cfg.capacities[b.klasse] ?? null) : null;
       if (cap !== undefined && cap !== null) {
-        const capClient = supabaseServer || createClient(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL, process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY);
-        const { count, error } = await capClient
-          .from('inschrijvingen')
-          .select('id', { count: 'exact', head: true })
-          .eq('wedstrijd_id', wedstrijd_id)
-          .eq('klasse', b.klasse);
-        
-        if (!error && (count || 0) >= Number(cap)) {
+        const count = active.filter(row => (normalizeClass(row.klasse) || row.klasse) === (normalizeClass(b.klasse) || b.klasse)).length;
+        if (count >= Number(cap)) {
           // Check if wachtlijst is enabled
           if (wedstrijd.wachtlijst_enabled) {
             return res.status(400).json({ 
@@ -275,12 +244,12 @@ export default async function handler(req, res) {
       }
     } catch (capacityError) {
       console.error('Capacity validation error:', capacityError);
-      // Don't block the registration if capacity check fails
+      return res.status(503).json({ok:false,error:'CAPACITY_CHECK_FAILED',message:'De beschikbare plaatsen konden niet worden gecontroleerd. Neem contact op met de organisatie.'});
     }
 
     const payload = {
       ...acceptanceRecord(b),
-      wedstrijd_id,
+      wedstrijd_id: wedstrijd.id,
       wedstrijd: b.wedstrijd || wedstrijd.naam || null, // denormalized name for readability
       klasse: b.rubriek === "Jeugd" ? (b.klasse + " - Jeugd") : b.klasse, // Voeg " - Jeugd" toe als rubriek Jeugd is
       categorie: b.categorie,
@@ -325,7 +294,7 @@ export default async function handler(req, res) {
         await supabaseServer
           .from('wedstrijden')
           .update({ status: 'gesloten' })
-          .eq('id', wedstrijd_id);
+          .eq('id', wedstrijd.id);
         console.log(`Wedstrijd ${wedstrijd_id} automatically closed (capacity reached)`);
       } catch (closeError) {
         console.error('Failed to auto-close wedstrijd:', closeError);
@@ -338,7 +307,7 @@ export default async function handler(req, res) {
       // forward a payload that includes the denormalized wedstrijd name plus relevant fields
       const notifyBody = {
         wedstrijd_naam: wedstrijd.naam,
-        wedstrijd_id,
+        wedstrijd_id: wedstrijd.id,
         klasse: b.klasse,
         categorie: b.categorie,
         ruiter: b.ruiter,

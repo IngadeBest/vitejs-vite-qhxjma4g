@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable } from 'jspdf-autotable';
 import { requireClass, normalizeComponent, entryIdentity } from '../rules/weh/classes.js';
-import { dressageTest, dressageMaximum } from '../rules/weh/dressage.js';
+import { dressageTest, dressageMaximum, dressageExecutionNotes } from '../rules/weh/dressage.js';
 import { styleRules, styleMaximum } from '../rules/weh/styleTrail.js';
 import { speedEventRules } from '../rules/weh/speedTrail.js';
 import { validateCourse, obstacleLabel } from '../rules/weh/obstacles.js';
@@ -11,6 +11,7 @@ const BLUE = [16, 39, 84];
 // Source PDFs wrap words to narrow columns. Reflow that text for our own columns.
 const reflow = value => String(value || '').replace(/\s+/g, ' ').trim();
 export function buildWehProtocolPdf(p, items = [], existingDoc = null) {
+ if (p.definitionError) throw new Error(p.definitionError);
  const c = requireClass(p.klasse), component = normalizeComponent(p.onderdeel);
  if (!c.requiredComponents.includes(component)) throw new Error('Onderdeel niet toegestaan voor deze klasse.');
  const identity = entryIdentity(p.klasse, p.rubriek);
@@ -32,14 +33,18 @@ export function buildWehProtocolPdf(p, items = [], existingDoc = null) {
  ],columnStyles:{0:{cellWidth:60,fontStyle:'bold'},1:{cellWidth:190},2:{cellWidth:72,fontStyle:'bold'}}});
  let y=doc.lastAutoTable.finalY+12, max=null;
  if(component==='Dressuur') {
-  const test=dressageTest(c.code);max=dressageMaximum(c.code);
+  if (p.scoring_config?.custom) throw new Error('Afwijkende proef: gebruik het eigen, door de jury goedgekeurde protocol. Het officiële protocol mag niet als aangepaste proef worden afgedrukt.');
+  const saved = p.scoring_config;
+  const test = saved?.items ? { ...saved.execution, version:saved.testVersion, items:saved.items } : dressageTest(c.code);
+  max = saved?.maximum ?? dressageMaximum(c.code);
+  if (p.stored_maximum != null && Number(p.stored_maximum) !== max) throw new Error('Opgeslagen maximum wijkt af van dit protocol. Laat de historische of aangepaste proef controleren.');
   table({startY:y, head:[['Nr.','Letters','Oefening / beoordelingscriteria','C.','Heel','Half','Corr.','Opmerkingen']],
    styles:{fontSize:8,cellPadding:4,lineWidth:0.4,lineColor:[170,170,170],overflow:'linebreak',valign:'middle'},
    body:test.items.map(r=>[r.number,r.letters,`${reflow(r.text)}${r.criteria ? '\n'+reflow(r.criteria) : ''}`,String(r.coefficient),'','','','']),
    columnStyles:{0:{cellWidth:25},1:{cellWidth:42},2:{cellWidth:238,minCellHeight:28},3:{cellWidth:23},4:{cellWidth:25},5:{cellWidth:25},6:{cellWidth:28}},
    didParseCell:({section,row,cell})=>{if(section==='body' && test.items[row.index]?.kind==='general')cell.styles.fillColor=[235,241,250];}});
   y=doc.lastAutoTable.finalY+10;
-  table({startY:y,pageBreak:'avoid',body:[['Proef / uitvoering',`${test.version}. ${test.lettersRequired?'Met letters':'Lettervrij'}; ${test.handUse==='one'?'eenhandig':test.handUse==='two'?'tweehandig':'een- of tweehandig'}. ${test.readAloudAllowed?'Voorlezen toegestaan.':'Uit het hoofd.'} ${test.timeLimitSeconds ? `Maximaal ${test.timeLimitSeconds/60} minuten.` : test.suggestedTimeSeconds ? `Circa ${test.suggestedTimeSeconds/60} minuten.` : ''}`],['Start / vergissingen','Start binnen 60 seconden na de bel; eigen muziek. Eerste vergissing: -5; tweede: -5; derde: diskwalificatie.']],columnStyles:{0:{cellWidth:90}}});
+  table({startY:y,pageBreak:'avoid',body:[['Proef / uitvoering',`${test.version}. ${test.lettersRequired?'Met letters':'Lettervrij'}; ${test.handUse==='one'?'eenhandig':test.handUse==='two'?'tweehandig':'een- of tweehandig'}. ${test.readAloudAllowed?'Voorlezen toegestaan.':'Uit het hoofd.'} ${test.timeLimitSeconds ? `Maximaal ${test.timeLimitSeconds/60} minuten.` : test.suggestedTimeSeconds ? `Circa ${test.suggestedTimeSeconds/60} minuten.` : ''} ${test.notes ?? dressageExecutionNotes(c.code)}`],['Start / vergissingen','Start binnen 60 seconden na de bel; eigen muziek. Eerste vergissing: -5; tweede: -5; derde: diskwalificatie.']],columnStyles:{0:{cellWidth:90}}});
  } else if(component==='Stijltrail') {
   const validation=validateCourse(c.code,component,items);
   if(!validation.valid) throw new Error(validation.errors.join(' '));
@@ -55,7 +60,7 @@ export function buildWehProtocolPdf(p, items = [], existingDoc = null) {
    columnStyles:{0:{cellWidth:180},1:{cellWidth:160},2:{cellWidth:36}}});
  }
  y=doc.lastAutoTable.finalY+12;
- const totals = component==='Speedtrail' ? [['Gereden tijd',''],['Straftijd (+)',''],['Bonustijd (-)',''],['Eindtijd = gereden + straf - bonus',''],['Status: uitgereden / DQ / eliminatie / niet gestart','']] : [['Maximumscore',String(max)],['Subtotaal',''],['Puntenaftrek en reden',''],['Totaal / percentage',''],['Status: uitgereden / DQ / eliminatie / niet gestart','']];
+ const totals = component==='Speedtrail' ? [['Gereden tijd',''],['Straftijd (+)',''],['Bonustijd (-)',''],['Eindtijd = gereden + straf - bonus',''],['Status: uitgereden / DQ / EL / NS / VV (vrijwillig verlaten)','']] : [['Maximumscore',String(max)],['Subtotaal',''],['Puntenaftrek en reden',''],['Totaal / percentage',''],['Status: uitgereden / DQ / EL / NS / VV (vrijwillig verlaten)','']];
  totals.push([{content:'Naam en handtekening jury',styles:{minCellHeight:40}},'']);
  table({startY:y,pageBreak:'avoid',columnStyles:{0:{cellWidth:280},1:{cellWidth:'auto',minCellHeight:23}},body:totals});
  if(component==='Speedtrail') {
@@ -72,7 +77,7 @@ export function buildWehProtocolPdf(p, items = [], existingDoc = null) {
    doc.setFontSize(9);doc.text(doc.splitTextToSize(`${startnummer}  ${p.ruiter || ''} / ${p.paard || ''}`,width-72)[0],36,30);
   }
   doc.setDrawColor(190);doc.line(36,height-35,width-36,height-35);
-  doc.setFontSize(7);doc.setTextColor(80);doc.text(`WEH ${WEH_METADATA.rulebookVersion} | ${c.naam} | Startnr. ${startnummer}`,36,height-24);
+  doc.setFontSize(7);doc.setTextColor(80);doc.text(`WEH ${p.scoring_config?.rulesVersion || WEH_METADATA.rulebookVersion} | ${c.naam} | Startnr. ${startnummer}`,36,height-24);
   doc.text(`${i-firstPage+1}/${count-firstPage+1}`,width-52,height-24);
  }
  return doc;

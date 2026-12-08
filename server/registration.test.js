@@ -1,18 +1,18 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-const db = vi.hoisted(() => ({ rows: [], competition: {id:'w', naam:'Test',status:'open',datum:'2027-10-01',wachtlijst_enabled:true} }));
+const db = vi.hoisted(() => ({ rows: [], active: [], readError: null, insertError: null, competition: {id:'w', naam:'Test',status:'open',datum:'2027-10-01',wachtlijst_enabled:true} }));
 vi.mock('@supabase/supabase-js', () => ({createClient: () => ({from: table => {
-  let inserting;
-  const q = {select:()=>q,eq:()=>q,or:()=>q,limit:()=>q,order:()=>q,insert: payload=>{inserting=payload;return q;},
+  let inserting, page;
+  const q = {select:()=>q,eq:()=>q,or:()=>q,limit:()=>q,order:()=>q,range:(a,b)=>{page=[a,b];return q;},insert: payload=>{inserting=payload;return q;},
     single: async()=>({data:db.competition}),maybeSingle: async()=>({data:null}),
     then: resolve => {
-      if(inserting) db.rows.push({table,...inserting});
-      return Promise.resolve({data:table==='wedstrijden'?[db.competition]:[],error:null}).then(resolve);
+      if(inserting && !db.insertError) db.rows.push({table,...inserting});
+      return Promise.resolve({data:table==='wedstrijden'?[db.competition]:page?db.active.slice(page[0],page[1]+1):[],error:inserting?db.insertError:page?db.readError:null}).then(resolve);
     }};return q;
 }})}));
 let register, waitlist;
 beforeEach(async()=>{
   vi.stubEnv('SUPABASE_URL','https://example.supabase.co'); vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY','test'); vi.stubEnv('SUPABASE_ANON_KEY','test');
-  vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:true})); db.rows=[];
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:true})); db.rows=[]; db.active=[]; db.readError=null; db.insertError=null;
   register=(await import('../api/inschrijvingen.js')).default; waitlist=(await import('../api/wachtlijst.js')).default;
 });
 afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();});
@@ -47,4 +47,16 @@ it.each(['registration','waitlist'])('%s records the version and server time, ig
  expect((await call(handler,{...valid,terms_accepted_at:'1999-01-01T00:00:00Z'})).code).toBe(200);
  expect(db.rows[0]).toMatchObject({terms_accepted:true,terms_version:'2026-10-07'});
  const timestamp=Date.parse(db.rows[0].terms_accepted_at); expect(timestamp).toBeGreaterThanOrEqual(before); expect(timestamp).toBeLessThanOrEqual(Date.now());
+});
+
+it('accepts a different rider/horse using the same email, but rejects the actual duplicate beyond the first ten',async()=>{
+ db.active=Array.from({length:15},(_,i)=>({...valid,id:String(i),ruiter:`Other ${i}`,paard:`Horse ${i}`}));
+ expect((await call(register,valid)).code).toBe(200);
+ db.rows=[];db.active[14]={...valid,klasse:'WE1'};
+ expect((await call(register,valid)).code).toBe(409);expect(db.rows).toHaveLength(0);
+});
+it('never acknowledges a failed duplicate read or failed insert',async()=>{
+ db.readError=new Error('read failed');expect((await call(register,valid)).code).toBe(503);expect(db.rows).toHaveLength(0);
+ db.readError=null;db.insertError=new Error('insert failed');expect((await call(register,valid)).code).toBe(500);expect(db.rows).toHaveLength(0);
+ expect(fetch).not.toHaveBeenCalled();
 });

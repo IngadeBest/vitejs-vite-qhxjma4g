@@ -38,5 +38,5 @@ export function scoreStyle(klasse, obstacleMarks, generalMarks, { deduction = 0,
  if (introSkippedObstacleCount && (c.code !== 'we0' || introSkippedObstacleCount > 1)) throw new Error('Overslaan is uitsluitend voor één obstakel in de Introductieklasse toegestaan.');
  const marks = [...obstacleMarks, ...generalMarks];
  const result = scoreMarks(marks.map(() => ({ coefficient: 1 })), marks, { deduction });
- return refusalCount >= 3 ? { ...result, score: null, percentage: null, status: 'disqualified' } : result;
+ return refusalCount >= 3 || (c.code === 'junior' && obstacleMarks.filter(mark=>mark===0).length > 2) ? { ...result, score: null, percentage: null, status: 'disqualified' } : result;
 }

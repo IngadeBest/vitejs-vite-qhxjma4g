@@ -1,3 +1,4 @@
+import { testDescription } from '@/rules/weh/testDefinition';
 import ProtocolCalculator from '../components/ProtocolCalculator';
 import { calculatorRows, calculateProtocol } from '../protocolCalculator';
 import { loadScoreData } from '../scoreData';
@@ -45,14 +46,14 @@ export default function ScoreInvoer() {
   const [editingRevision, setEditingRevision] = useState(null);
   let rows=[], calculatorError='';
   if(selectedProef && selectedOnderdeel !== 'Speedtrail') {
-    try { rows=calculatorRows(selectedProef,selectedWedstrijd?.protocol_config || {}); }
+    try { rows=scores.find(s=>s.id===editingId)?.score_details?.items || calculatorRows(selectedProef,selectedWedstrijd?.protocol_config || {}); }
     catch(e){calculatorError=e.message;}
   }
   useEffect(()=>{
     const options=proeven.filter(p=>p.klasse===selectedKlasse && p.onderdeel===selectedOnderdeel);
     if(options.length===1) setSelectedProef(options[0]);
   },[proeven,selectedKlasse,selectedOnderdeel]);
-  useEffect(()=>{setCalculatorOpen(Boolean(selectedProef && selectedOnderdeel !== 'Speedtrail'));setMarks([]);setDeduction('0');setScoreDetails(null);},[selectedProef?.id]);
+  useEffect(()=>{setCalculatorOpen(false);setMarks([]);setDeduction('0');setScoreDetails(null);},[selectedProef?.id]);
   useEffect(() => {
     let alive = true;
     supabase.from('scores').select('result_status, ridden_time, penalty_seconds, bonus_seconds, score_details, score_revision').limit(0)
@@ -73,13 +74,13 @@ export default function ScoreInvoer() {
   }, [activeWedstrijdId,refresh]);
   const fetchScores = () => setRefresh(n=>n+1);
   let calculatedPreview=null;
-  if(calculatorOpen && rows.length) {try {calculatedPreview=calculateProtocol(rows,rows.map((_,i)=>marks[i] ?? ''),deduction);}catch{ /* Incomplete input stays blank. */ }}
+  if(calculatorOpen && rows.length) {try {calculatedPreview=calculateProtocol(rows,rows.map((_,i)=>marks[i] ?? ''),deduction,selectedProef);}catch{ /* Incomplete input stays blank. */ }}
   function resetForm() {
     setSelectedRuiter("");
     setScoreInput("");
     setDQ(false);
     setStatus('completed'); setPenaltyInput('0'); setBonusInput('0'); setCorrectionReason(''); setSpeedBreakdown(true);
-    setEditingId(null); setEditingRevision(null); setCalculatorOpen(selectedOnderdeel !== 'Speedtrail'); setMarks(rows.map(()=>'')); setDeduction('0'); setScoreDetails(null);
+    setEditingId(null); setEditingRevision(null); setCalculatorOpen(false); setMarks(rows.map(()=>'')); setDeduction('0'); setScoreDetails(null);
     setError(""); setSuccess('');
   }
   function getProefOpties() {
@@ -113,19 +114,25 @@ export default function ScoreInvoer() {
     setError("");
     saveInFlight.current = true; setSaving(true);
     try {
-      const calculated = calculatorOpen && ['completed','hors_concours'].includes(status) ? calculateProtocol(rows,rows.map((_,i)=>marks[i] ?? ''),deduction) : null;
+      const calculated = calculatorOpen && ['completed','hors_concours'].includes(status) ? calculateProtocol(rows,rows.map((_,i)=>marks[i] ?? ''),deduction,selectedProef) : null;
+      const effectiveStatus = calculated?.status === 'disqualified' ? 'disqualified' : status;
       let insertObj = {
         wedstrijd_id: activeWedstrijdId,
         proef_id: selectedProef.id,
         ruiter_id: selectedRuiter,
-        dq: dq,
+        dq: calculated?.status === 'disqualified' || dq,
       };
-      const completed = advancedStorage ? ['completed','hors_concours'].includes(status) : !dq;
+      const completed = advancedStorage ? ['completed','hors_concours'].includes(effectiveStatus) : !(calculated?.status === 'disqualified' || dq);
       if (advancedStorage) {
-        insertObj.result_status = status;
-        insertObj.dq = status === 'disqualified';
-        insertObj.rules_version = WEH_METADATA.rulebookVersion;
+        insertObj.result_status = effectiveStatus;
+        insertObj.dq = effectiveStatus === 'disqualified';
+        insertObj.rules_version = editingId ? scores.find(s=>s.id===editingId)?.rules_version || null : selectedProef.scoring_config?.rulesVersion || null;
         insertObj.score_details = calculated?.details || scoreDetails;
+        if (selectedOnderdeel !== 'Speedtrail') insertObj.score_details = { ...insertObj.score_details,
+          max: Number(selectedProef.max_score), testId: selectedProef.scoring_config?.testId || null,
+          testVersion: selectedProef.scoring_config?.testVersion || null,
+          scoringRevision: selectedProef.scoring_config?.scoringRevision || null,
+          inputMode: calculated ? 'marks' : 'net_total' };
       }
       if (selectedOnderdeel === "Speedtrail") {
         insertObj.score = completed ? parseTimeString(scoreInput) : null;
@@ -145,7 +152,7 @@ export default function ScoreInvoer() {
       }
       
       if (completed) {
-        const validation = validateTotal({ klasse: selectedProef.klasse, onderdeel: selectedOnderdeel, score: insertObj.score, max_score: selectedProef.max_score });
+        const validation = validateTotal({ ...selectedProef, score: insertObj.score });
         if (!validation.valid) { setError(validation.errors.join(' ')); return; }
       }
       if (advancedStorage && completed) {
@@ -192,7 +199,7 @@ export default function ScoreInvoer() {
     setScoreDetails(score.score_details || null);
     setMarks(score.score_details?.items?.map(r=>String(r.mark)) || []);
     setDeduction(String(score.score_details?.deduction ?? 0));
-    setCalculatorOpen(Boolean(score.score_details));
+    setCalculatorOpen(Boolean(score.score_details?.items));
     setSelectedRuiter(score.ruiter_id);
     // Tijd als string tonen bij Speedtrail
     setScoreInput(
@@ -216,7 +223,7 @@ export default function ScoreInvoer() {
         const result=p.onderdelen[selectedOnderdeel];
         const saved=scores.find(s=>String(s.proef_id)===String(selectedProef.id) && String(s.ruiter_id)===String(p.id));
         return {...saved, ruiter_id:p.id, naam:p.naam, paard:p.paard, startnummer:p.startnummer,
-          plaats:result?.plaats || ({disqualified:'DQ',eliminated:'EL',not_started:'NS',hors_concours:'HC',pending:'—'})[result?.status],
+          plaats:result?.plaats || ({disqualified:'DQ',eliminated:'EL',retired:'VV',not_started:'NS',hors_concours:'HC',pending:'—'})[result?.status],
           punten: result?.plaatsingspunten ?? 0, scoreLabel:result?.scoreLabel};
       });
     }catch(e){rankingError=e.message;}
@@ -303,6 +310,7 @@ export default function ScoreInvoer() {
             ) : (
               <input
                 className="si-input"
+                aria-label="Behaalde punten na aftrek"
                 type="text" inputMode="decimal"
                 readOnly={calculatorOpen}
                 value={calculatorOpen ? (calculatedPreview?.score ?? "") : scoreInput}
@@ -312,14 +320,23 @@ export default function ScoreInvoer() {
             )}
             {selectedOnderdeel !== "Speedtrail" && selectedProef && selectedProef.max_score ? (
               <span className="si-max-score">
-                / {selectedProef.max_score}
+                / {selectedProef.max_score} punten
               </span>
             ) : null}
           </label>
+          {selectedProef && selectedOnderdeel !== 'Speedtrail' && <div>
+            <p>{testDescription(selectedProef)}</p>
+            <p>Voer punten in, geen percentage. Gebruik de eindscore na alle jury-aftrek; reeds verwerkte aftrek wordt niet opnieuw afgetrokken.</p>
+            <output aria-label="Berekend percentage">{(() => {
+              const value = calculatorOpen ? calculatedPreview?.score : String(scoreInput).trim() ? Number(String(scoreInput).replace(',','.')) : null;
+              return !dq && value != null && Number.isFinite(value) && Number(selectedProef.max_score)>0 && value <= Number(selectedProef.max_score)
+                ? `${(value/Number(selectedProef.max_score)*100).toFixed(1)}%` : '—';
+            })()}</output>
+          </div>}
           {advancedStorage ? <>
             <label className="si-field"><span>Resultaatstatus</span><select className="si-input" value={status} onChange={e=>{setStatus(e.target.value); setDQ(!['completed','hors_concours'].includes(e.target.value));}}>
               <option value="completed">Uitgereden</option><option value="disqualified">Diskwalificatie (dit onderdeel)</option>
-              <option value="eliminated">Eliminatie (wedstrijd)</option><option value="not_started">Vrijwillig niet gestart</option><option value="hors_concours">Buiten mededinging</option>
+              <option value="eliminated">Eliminatie (wedstrijd)</option><option value="retired">Vrijwillig verlaten / niet uitgereden</option><option value="not_started">Vrijwillig niet gestart</option><option value="hors_concours">Buiten mededinging</option>
             </select></label>
             {selectedOnderdeel === 'Speedtrail' && ['completed','hors_concours'].includes(status) && <>
               <label className="si-check"><input type="checkbox" checked={speedBreakdown} onChange={e=>setSpeedBreakdown(e.target.checked)}/>Gereden tijd, straf en bonus afzonderlijk vastleggen</label>
@@ -342,9 +359,9 @@ export default function ScoreInvoer() {
         </section>
 
         {selectedProef && selectedOnderdeel !== 'Speedtrail' && advancedStorage && <>
-          <button className="si-button" onClick={()=>{if(calculatorOpen && calculatedPreview){setScoreInput(String(calculatedPreview.score));setScoreDetails(calculatedPreview.details);}setCalculatorOpen(v=>!v);if(!marks.length)setMarks(rows.map(()=>''));}}>{calculatorOpen ? 'Alleen een totaalscore invoeren' : 'Alle protocolcijfers invoeren'}</button>
-          {calculatorError && <p role="alert">{calculatorError}</p>}
-          {calculatorOpen && rows.length>0 && <ProtocolCalculator rows={rows} values={rows.map((_,i)=>marks[i] ?? '')} deduction={deduction} onSave={handleOpslaan}
+          <button className="si-button" onClick={()=>{if(calculatorOpen && calculatedPreview){setScoreInput(calculatedPreview.score == null ? '' : String(calculatedPreview.score));setScoreDetails(calculatedPreview.details);}setCalculatorOpen(v=>!v);if(!marks.length)setMarks(rows.map(()=>''));}}>{calculatorOpen ? 'Alleen een totaalscore invoeren' : 'Alle protocolcijfers invoeren'}</button>
+          {calculatorOpen && calculatorError && <p role="alert">{calculatorError}</p>}
+          {calculatorOpen && rows.length>0 && <ProtocolCalculator test={selectedProef} rows={rows} values={rows.map((_,i)=>marks[i] ?? '')} deduction={deduction} onSave={handleOpslaan}
             onChange={(index,value)=>{setMarks(old=>rows.map((_,i)=>i===index?value:(old[i] ?? '')));setScoreDetails(null);}}
             onDeduction={value=>{setDeduction(value);setScoreDetails(null);}}
             onApply={result=>{setScoreInput(String(result.score));setScoreDetails(result.details);setSuccess('Totaal overgenomen. Klik op Opslaan om de score en cijfers te bewaren.');}}/>}

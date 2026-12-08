@@ -191,11 +191,11 @@ export const OBSTACLE_SPEED_EVENTS = Object.freeze({
  parallel_slalom:['slalom_pole_down'],jump:['jump_part_down'],pen:['pen_part_down','pen_left'],
  slalom:['slalom_pole_down'],three_barrels:['barrel_down'],
  gate:['gate_part_down','gate_all_down','gate_unclosed','junior_gate_unclosed'],
- bell_corridor:['bell_part_down','bell_not_rung','corridor_left'],jug_table:['jug_table_down'],
+ bell_corridor:['bell_part_down','bell_not_rung','corridor_left'],jug_table:['jug_table_down','jug_not_replaced'],
  cup_corridor:['backward_part_down','cup_not_replaced','corridor_left','junior_backward_failed'],
  sideways_pole:['sideways_pole_down','sideways_wrong_leg'],
  garrocha_pickup:['garrocha_pickup_barrel_down','garrocha_not_replaced','junior_garrocha_returned'],
- garrocha_return:['garrocha_return_barrel_down','garrocha_not_replaced','junior_garrocha_returned'],
+ garrocha_return:['garrocha_return_barrel_down','garrocha_barrel_before_return','garrocha_not_replaced','junior_garrocha_returned'],
  ring:['ring_returned','ring_holder_down','junior_garrocha_returned'],water:['third_refusal'],bank:['third_refusal'],
  cup_transfer:['cup_not_replaced','junior_cup_failed'],
 });

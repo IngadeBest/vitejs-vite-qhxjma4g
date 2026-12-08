@@ -36,6 +36,8 @@ export const SPEED_EVENTS = Object.freeze([
   ['bell_not_rung', 'Bel niet hoorbaar geluid'],
   ['garrocha_not_replaced', 'Garrocha niet correct opgepakt/teruggezet'],
   ['fall', 'Val ruiter of paard'],
+  ['jug_not_replaced', 'Kan niet teruggezet op tafel'],
+  ['garrocha_barrel_before_return', 'Vat omgereden vóór het terugzetten van de garrocha, zonder het vat terug te zetten'],
   ['gate_unclosed', 'Poort niet gesloten (Junioren: afzonderlijke +15 regel)'],
  ].map(([id, label]) => event(id, label, null, 'disqualification', id === 'gate_unclosed' ? { excludesClasses: ['junior'] } : {})),
 ]);

@@ -30,3 +30,6 @@ dist-ssr
 
 # Supabase CLI local metadata
 supabase/.temp/
+
+# Local source audit downloads and rendered inspection images
+tmp/
