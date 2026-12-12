@@ -61,17 +61,17 @@ const tests=['Dressuur','Stijltrail','Speedtrail'].map((onderdeel,id)=>({id,klas
 const revised=tests.map(t=>({...t,scoring_config:{scoringRevision:SCORING_REVISION}}));
 const score=(ruiter_id,proef_id,value,status='completed')=>({ruiter_id,proef_id,score:value,result_status:status});
 describe('versioned ranking references: §2.4 and appendix 2',()=>{
- it('ranks one DQ before two DQs regardless of points, while keeping legacy results',()=>{
+ it('ranks one DQ before two DQs regardless of points, for old and new tests',()=>{
   const scores=[score(1,0,200),score(1,1,null,'disqualified'),score(1,2,70),score(2,0,210),score(2,1,null,'disqualified'),score(2,2,null,'disqualified'),score(3,0,205),score(3,1,100),score(3,2,60),score(4,0,202),score(4,1,95),score(4,2,65)];
   const args={klasse:'WE2',participants,scores};
-  expect(calculateStandings({...args,tests}).eindstand.filter(r=>r.id<3).map(r=>r.id)).toEqual([2,1]);
-  expect(calculateStandings({...args,tests:revised}).eindstand.filter(r=>r.id<3).map(r=>r.id)).toEqual([1,2]);
-  expect(calculateStandings({...args,tests}).eindstand.filter(r=>r.id<3).map(r=>r.id)).toEqual([2,1]);
+  for (const snapshot of [tests,revised,[tests[0],...revised.slice(1)]]) {
+   expect(calculateStandings({...args,tests:snapshot}).eindstand.filter(r=>r.id<3).map(r=>r.id)).toEqual([1,2]);
+  }
  });
- it('keeps organization decision DQ before NS, and elimination last',()=>{
+ it('ranks two finishes with NS above two DQs, and elimination last',()=>{
   const scores=[score(1,0,200),score(1,1,null,'disqualified'),score(1,2,null,'disqualified'),score(2,0,210),score(2,1,null,'not_started'),score(2,2,60),score(3,0,null,'eliminated')];
   const r=calculateStandings({klasse:'WE2',participants:participants.slice(0,3),tests:revised,scores});
-  expect(r.eindstand.map(x=>x.id)).toEqual([1,2,3]);expect(r.preliminary).toBe(false);
+  expect(r.eindstand.map(x=>x.id)).toEqual([2,1,3]);expect(r.preliminary).toBe(false);
  });
  it('represents voluntary retirement without inventing zero or subsequent elimination',()=>{
   const scores=[score(1,0,null,'retired'),score(1,1,100),score(1,2,60)];
@@ -94,4 +94,18 @@ describe('speed disqualification omissions from appendix 6',()=>{
  it.each(['jug_not_replaced','garrocha_barrel_before_return'])('%s does not produce a classified final time',id=>{
   expect(calculateSpeed('we2',60,[{id}])).toMatchObject({status:'disqualified',finalTime:null});
  });
+});
+
+it('separates VV, DQ and NS with equal points and leaves missing input provisional', () => {
+ const scores = ['not_started','retired','disqualified'].flatMap((status,i) => [
+  score(i+1,0,200), score(i+1,1,null,status), score(i+1,2,60),
+ ]);
+ const args = {klasse:'WE2',participants:participants.slice(0,3),tests,scores};
+ const {eindstand} = calculateStandings(args);
+ expect(eindstand.map(r => [r.onderdelen.Stijltrail.scoreLabel,r.plaats])).toEqual([
+  ['VV','1'],['DQ','1'],['NS','3'],
+ ]);
+ const live = calculateStandings({...args,scores:scores.filter(s => s.ruiter_id!==1 || s.proef_id!==1)});
+ expect(live.preliminary).toBe(true);
+ expect(live.eindstand.find(r => r.id===1).onderdelen.Stijltrail.status).toBe('pending');
 });

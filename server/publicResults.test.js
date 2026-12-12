@@ -163,3 +163,24 @@ describe('public API boundary', () => {
     expect(res.code).toBe(503); expect(res.body).toEqual({error:'RESULTS_UNAVAILABLE'});
   });
 });
+
+describe('WEH appendix 2, scenario 6', () => {
+  it.each(['WE0','WE1','WE2','WE2+','WE3','WE4'])('recalculates %s from unchanged legacy scores', klasse => {
+    const input = fixture();
+    const count = ['WE0','WE1'].includes(klasse) ? 2 : 3;
+    input.entries.forEach(e => { e.klasse = klasse; });
+    input.tests = input.tests.slice(0,count).map(t => ({...t,klasse}));
+    input.scores = input.scores.filter(s => s.proef_id <= count).map(s => {
+      if (s.ruiter_id === 2 && s.proef_id > count-2) return {...s, result_status:null, dq:true, score:0};
+      if (s.ruiter_id === 1 && s.proef_id === 2) return {...s, result_status:'disqualified', dq:true, score:null};
+      return s;
+    });
+    const before = structuredClone(input.scores);
+    const dashboard = calculateStandings({klasse,participants:mapParticipants(input.entries),tests:mapTests(input.tests),scores:input.scores});
+    expect(dashboard.eindstand.map(r => [r.id,r.plaats,r.dqCount])).toEqual([[3,'1',0],[1,'2',1],[2,'3',2]]);
+    expect(dashboard.eindstand[2].onderdelen.Stijltrail.plaatsingspunten).toBe(0);
+    const rows = buildResults(input).totals[0].rows;
+    expect(rows.map(r => [r.rider,r.place,r.score])).toEqual(dashboard.eindstand.map(r => [r.naam,r.plaats,`${r.totaalpunten} punten`]));
+    expect(input.scores).toEqual(before);
+  });
+});

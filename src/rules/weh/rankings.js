@@ -66,33 +66,31 @@ export function calculateStandings({ klasse, participants, tests, scores }) {
    previous = v;
   });
  }
- function tier(r) {
-  const statuses = components.map(o=>r.onderdelen[o].status);
-  if (revised) {
-   if (statuses.includes('hors_concours')) return 6;
-   if (statuses.includes('eliminated')) return 5;
-   if (statuses.includes('not_started')) return 4;
-   if (statuses.includes('pending')) return 2;
-   if (statuses.some(s => s === 'disqualified' || s === 'retired')) return 1;
-   return 0;
+ // WEH 2026 §2.4 and appendix 2, scenarios 4–6, including older test snapshots.
+ // Pending scores make the standings provisional and never count as failures.
+ const keys = new Map();
+ for (const r of rows) {
+  const results = Object.values(r.onderdelen);
+  const statuses = results.map(o => o.status);
+  const group = statuses.includes('hors_concours') ? 2 : statuses.includes('eliminated') ? 1 : 0;
+  const failures = statuses.filter(s => ['disqualified', 'retired', 'not_started'].includes(s)).length;
+  const statusOrder = statuses.includes('not_started') ? 2 : statuses.includes('pending') ? 1 : 0;
+  const dressage = r.onderdelen.Dressuur;
+  r.totaalpunten = results.reduce((sum,o) => sum + o.plaatsingspunten, 0);
+  keys.set(r, [group, failures, statusOrder, -r.totaalpunten,
+   dressage.status === 'completed' ? -dressage.percentage : Infinity]);
+ }
+ function compare(a,b) {
+  const left = keys.get(a), right = keys.get(b);
+  for (let i=0; i<left.length; i++) {
+   if (left[i] !== right[i]) return left[i] - right[i];
   }
-  if (statuses.includes('hors_concours')) return 5;
-  if (statuses.includes('not_started')) return 4;
-  if (statuses.includes('eliminated')) return 3;
-  if (statuses.includes('pending')) return 2;
-  if (statuses.includes('disqualified') || statuses.includes('retired')) return 1;
   return 0;
  }
- const dressageValue = r => r.onderdelen.Dressuur.status === 'completed' ? r.onderdelen.Dressuur.percentage : -Infinity;
- // Appendix 2 scenario 6 within the same status group. Organization decision
- // 07-12-2026: DQ always precedes NS, also when the number of failures differs.
- const failures = r => revised ? components.filter(o => ['disqualified','retired','not_started'].includes(r.onderdelen[o].status)).length : 0;
- for (const r of rows) r.totaalpunten = components.reduce((s,o)=>s+r.onderdelen[o].plaatsingspunten,0);
- rows.sort((a,b) => tier(a)-tier(b) || failures(a)-failures(b) || b.totaalpunten-a.totaalpunten || dressageValue(b)-dressageValue(a));
+ rows.sort(compare);
  let place=1;
  rows.forEach((r,i)=>{
-  const prev=rows[i-1];
-  if (!prev || tier(r)!==tier(prev) || failures(r)!==failures(prev) || r.totaalpunten!==prev.totaalpunten || dressageValue(r)!==dressageValue(prev)) place=i+1;
+  if (!i || compare(rows[i-1],r) !== 0) place=i+1;
   r.plaats = pending ? 'voorlopig' : components.some(o => r.onderdelen[o].status === 'hors_concours') ? 'HC' : String(place);
  });
  return { onderdelen: [...components], eindstand: rows, preliminary: pending, dressageStarterCount: n };
